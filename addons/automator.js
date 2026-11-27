@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.17',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.19',
   // Offered to other addons through Core capabilities (guides/CAPABILITIES.md):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.15.13';
+const ID = 'automator', VERSION = '1.15.19';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -669,9 +669,17 @@ const Roster = (() => {
     return overlap >= Math.max(1, Math.ceil(Math.min(wa.length, wb.length) * 0.6));
   }
   const shortName = (s) => String(s || '').split(/[,:\-–—]/)[0].trim().toLowerCase();
+  // Who a boss IS: its personal name, whatever title or epithet is around it ("General Skarn the Radiant Bastion", "Skarn, the Molten General" and
+  // "Skarn" are all 'skarn'). A later phase is renamed freely by the game ("... Duelist", "... the Molten General", "... Half Dragon King"),
+  // but it is always the same someone, so this is what the roster matches on instead of a fixed list of epithets.
+  const TITLE_WORDS = new Set(['general', 'lord', 'lady', 'sir', 'dame', 'king', 'queen', 'emperor', 'empress', 'prince', 'princess', 'master', 'captain', 'commander', 'saint']);
+  const identity = (s) => words(s).find((w) => !TITLE_WORDS.has(w)) || '';
+  const isFirstForm = (name) => /\b(herald|sovereign)\b/i.test(name || '');   // Heralds and Sovereigns are the first forms of the domain waves, never a later phase
   function looksLikePhase2Of(def, scraped) {
     const a = shortName(def && def.name), b = shortName(scraped); if (!a || !b) return false;
-    return a === b || a.includes(b) || b.includes(a);
+    if (a === b || a.includes(b) || b.includes(a)) return true;
+    const ia = identity(def && def.name);
+    return !!ia && ia === identity(scraped) && !isFirstForm(scraped);
   }
   function add(def) {
     const low = def.name.toLowerCase(); if (byLow.has(low)) return byLow.get(low);
@@ -698,7 +706,7 @@ const Roster = (() => {
     const k = list.indexOf(d); if (k >= 0) list.splice(k, 1);
     byLow.delete(d.low); return true;
   }
-  return { list, add, get, remove, members, canon, groupOf, addPhase, namesMatch, looksLikePhase2Of };
+  return { list, add, get, remove, members, canon, groupOf, addPhase, namesMatch, looksLikePhase2Of, identity, isFirstForm };
 })();
 
 (function seedWaveRoster() {
@@ -723,7 +731,9 @@ const Roster = (() => {
     [17, ['Aeolus, Herald of Bound Winds', 1e9], ['Zeus, Sovereign of the Storm Throne', 3e9]],
   ];
   PAIRS.forEach(([wave, h, s]) => { Roster.add({ name: h[0], defaultCap: h[1], gate: 5, wave }); Roster.add({ name: s[0], defaultCap: s[1], gate: 5, wave }); });
-  // Known evolved (phase 2) names. Anything not listed is auto-detected on the page (same gate/wave + same short name).
+  // Known evolved (phase 2) names. Anything not listed is still grouped on its own: a boss the scan meets on the same gate/wave page under a new name
+  // but with the same personal name (Roster.identity) becomes the next phase of that boss. This table only pins the ones whose NEW name shares nothing
+  // else with the old one.
   const P2 = {
     'artemis, divine huntress of the moonlit wilds': 'artemis, lunar duelist of the sacred hunt',
     'hermes, divine herald of the endless road': 'hermes, fleet duelist of the crossroads',
@@ -885,7 +895,12 @@ const LootData = (() => {
       if (!e || !e.name || Roster.get(low) || cfg.ignored.includes(low)) continue;
       const cap = top(low);
       if (e.kind === 'wave' && e.isBoss && e.gate > 0 && e.wave > 0) {                                  // (a wave monster the scan did not mark as a boss is never added)
-        const sib = /duelist/i.test(e.name) && !/\b(herald|sovereign)\b/i.test(e.name) && Roster.list.find((x) => x.kind === 'wave' && x.gate === e.gate && x.wave === e.wave && Roster.canon(x) === x && Roster.looksLikePhase2Of(x, e.name));   // (phase 2 names are the "... Duelist ..." ones; two bosses that merely share a first name stay separate)
+        // a later phase of a boss that stands on the same page: the old "... Duelist ..." naming, or (any epithet) the same personal name. Exactly one
+        // candidate or it stays a boss of its own (two bosses that merely share a first name must not be merged by a guess).
+        const duel = /duelist/i.test(e.name) && !Roster.isFirstForm(e.name), who = Roster.identity(e.name);
+        const cands = Roster.list.filter((x) => x.kind === 'wave' && x.gate === e.gate && x.wave === e.wave && Roster.canon(x) === x && !Roster.isFirstForm(e.name)
+          && ((duel && Roster.looksLikePhase2Of(x, e.name)) || (who && Roster.identity(x.name) === who)));
+        const sib = cands.length === 1 ? cands[0] : null;
         if (sib) Roster.addPhase(sib, e.name); else Roster.add({ name: e.name, defaultCap: cap != null ? cap : cfg.defaultBossCap, gate: e.gate, wave: e.wave, fromScan: true });
         added++;
       } else if (e.kind === 'dungeon' && e.boss && e.locationId > 0 && e.dtype === 'hard') {
@@ -1351,8 +1366,8 @@ const BuildKit = (() => {
       const imgBtn = card.querySelector('button.crystal-image'), up = card.querySelector('[onclick^="openUpgradeModal"]'); if (!imgBtn || !up) return;
       const m = /openUpgradeModal\('(?:level|star)'\s*,\s*(\d+)\)/.exec(up.getAttribute('onclick') || ''); if (!m) return;
       const eff = Kit.effectOf(imgBtn.getAttribute('data-info') || ''), lv = card.querySelector('.level-line span:first-child');
-      const cimg = card.querySelector('img'), cnm = card.querySelector('.crystal-name, .crystal-title, .name, .title, h3, h4, strong');
-      catalog[m[1]] = { type: eff.type, value: eff.value, level: lv ? parseInt(String(lv.textContent).replace(/\D/g, ''), 10) || 0 : 0, name: String((cnm && cnm.textContent) || (cimg && (cimg.getAttribute('alt') || cimg.getAttribute('title'))) || '').trim().slice(0, 40) };
+      const cimg = card.querySelector('img'), cnm = card.querySelector('.crystal-name, .crystal-title, .name, .title, h3, h4, strong'), onm = /openInfoFromData\(this,\s*'([^']*)'\)/.exec(imgBtn.getAttribute('onclick') || '');   // the page puts the name only in the info button's onclick
+      catalog[m[1]] = { type: eff.type, value: eff.value, level: lv ? parseInt(String(lv.textContent).replace(/\D/g, ''), 10) || 0 : 0, name: String((onm && onm[1]) || (cnm && cnm.textContent) || (cimg && (cimg.getAttribute('alt') || cimg.getAttribute('title'))) || '').trim().slice(0, 40) };
     });
     const ep = heading(doc, 'Equipment');
     if (ep) ep.querySelectorAll('.equipment-card').forEach((card) => {
@@ -5858,16 +5873,23 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     const tcfg = cfg.tasks;
     const stPill = (i) => pill({ run: 'working', warn: 'check', err: 'error' }[i.state] || 'idle', { run: 'blue', warn: 'warn', err: 'err' }[i.state] || 'ok');   // "ok" and "idle" both mean nothing to do now: one word
     const barRow = (ico, name, cur2, tot, sub, pl) => h('div', { class: 'ma-q' }, h('span', { class: 'ma-ico' }, ico), h('div', { class: 'ma-q-n' }, h('b', {}, name), tot > 0 ? h('div', { class: 'ma-bar' + (cur2 >= tot ? ' done' : '') }, h('i', { style: { width: Math.min(100, cur2 / tot * 100).toFixed(1) + '%' } })) : null, sub ? h('small', {}, sub) : null), pl || null);
-    const guildSummary = (board) => {                                  // one bar for the kills + a count per state, not a row per quest (the Tasks tab has the details)
-      const live = board.filter((q) => !q.cooldown), kq = live.filter((q) => q.kind === 'kill' && q.total > 0), cur2 = kq.reduce((n, q) => n + Math.min(q.cur || 0, q.total), 0), tot = kq.reduce((n, q) => n + q.total, 0);
-      const cnt = (f) => board.filter(f).length, bits = [[cnt((q) => q.done), 'to hand in', 'ok'], [cnt((q) => q.queued && !q.active && !q.done), 'queued', 'blue'], [cnt((q) => q.available && !q.active && !q.done && !q.queued), 'available', 'warn'], [cnt((q) => q.cooldown), 'on cooldown', '']].filter(([n]) => n);
-      return [tot > 0 ? barRow('⚔️', 'Kills', cur2, tot, `${fmtNum(cur2)} / ${fmtNum(tot)} kills · ${kq.length} quest${kq.length === 1 ? '' : 's'}`, null) : null,
-        bits.length ? h('div', { class: 'ma-sum' }, bits.map(([n, t, k]) => pill(`${n} ${t}`, k))) : null];
+    const KIND = { kill: ['⚔️', 'kill'], collect: ['📦', 'collect'], skill: ['✨', 'skill'] };
+    // One row per quest, as it always was: name, kind, mob / progress and a state pill. What needs you comes first, the cooldowns last (soonest first),
+    // each with its own time left (counted from the server clock on every redraw). The row has no click target: the Tasks tab owns the settings.
+    const guildRows = (board) => {
+      const now = nowMs(), left = (q) => q.cooldown && q.cdTs > 0 ? Math.max(0, q.cdTs * 1000 - now) : 0;
+      const rank = (q) => q.done ? 0 : q.active ? 1 : q.queued ? 2 : q.available ? 3 : q.cooldown ? 5 : 4;
+      return board.slice().sort((a, b) => rank(a) - rank(b) || (rank(a) === 5 ? (left(a) || 1e15) - (left(b) || 1e15) : 0)).map((q) => {
+        const k = KIND[q.kind] || ['📜', q.kind || 'quest'], cd = left(q);
+        const sub = [k[1], q.kind === 'kill' && q.mob ? `${q.mob} ≥ ${fmtNum(q.minDmg)}` : '', q.total ? `${fmtNum(q.cur || 0)} / ${fmtNum(q.total)}` : ''].filter(Boolean).join(' · ');
+        const txt = q.done ? 'hand it in' : q.active ? 'active' : q.cooldown ? (cd ? 'cooldown ' + fmtDur(cd) : 'cooldown') : q.available ? 'available' : q.queued ? 'queued' : q.note ? (/finish or abandon/i.test(q.note) ? 'waiting' : q.note.slice(0, 28)) : '—';
+        return barRow(k[0], q.name, q.cur || 0, q.total || 0, sub, pill(txt, q.done ? 'ok' : q.active || q.queued ? 'blue' : q.cooldown ? '' : 'warn'));
+      });
     };
     if (tcfg.guild.enabled) {
       const gi = Tasks.info('guild'), board = Array.isArray(gi.board) ? gi.board : [], act = board.filter((q) => q.active || q.done);
       out.push(fold('ov:guild', true, ['📜 Adventure Guild', h('small', {}, act.length ? `${act.length} in progress` : board.length ? 'nothing in progress' : '')], () => [
-        ...guildSummary(board),
+        ...guildRows(board),
         tStatus('guild'), nextNote('guild')], { aside: stPill(gi) }));
     }
     if (tcfg.bp.enabled) {
@@ -6246,7 +6268,8 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   function cubePveSettings(d) {
     const fast = d.profile === 'fast', other = fast ? 'Normal' : 'Fast Run';
     const own = (d.nodes || []).reduce((n, nd) => n + (nd.mobs || []).filter((m) => m.mode).length, 0);       // mobs with their own stop rule
-    const head = ['⚙ PvE settings', h('small', {}, (fast ? 'Fast Run' : 'Normal') + ' · ' + (pveCapWord(d) || d.damageMode) + (own ? ' · ' + own + ' own' : '') + ' · ' + (fast ? 'fewest hits' : 'eco'))];   // the damage model follows the mode: Normal = eco, Fast Run = fast (no setting of its own)
+    const timedN = (d.nodes || []).reduce((n, nd) => n + (nd.mobs || []).filter((m) => Array.isArray(m.schedule) && m.schedule.length).length, 0);   // mobs with their own timed caps
+    const head = ['⚙ PvE settings', h('small', {}, (fast ? 'Fast Run' : 'Normal') + ' · ' + (pveCapWord(d) || d.damageMode) + (own ? ' · ' + own + ' own' : '') + (timedN ? ' · ' + timedN + ' timed' : '') + ' · ' + (fast ? 'fewest hits' : 'eco'))];   // the damage model follows the mode: Normal = eco, Fast Run = fast (no setting of its own)
     return fold('cube:pvecfg', false, head, () => [
       d.noProfile ? h('div', { class: 'ma-note' }, `Editing ${fast ? 'Fast Run' : 'Normal'} settings (the mode that is active now). Switching to the other one from here needs the updated Cube Suite (cube-suite-profile-patch.py).`)
         : opt('Settings for', seg([['normal', 'Normal'], ['fast', 'Fast Run']], d.profile, (v) => { ui.cubeProf = v; saveUi(); }), 'Only picks which settings you edit here. It does not change the mode.', 'row'),
@@ -6258,6 +6281,46 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
       h('div', { class: 'ma-note' }, 'Normal and Fast Run keep separate PvE profiles (settings, mob picks, caps, own rules).'),
       h('div', { class: 'ma-actions ma-block' }, btn('Copy from ' + other, 'soft', () => { if (confirm(`Copy all PvE settings (mob caps and picks) from ${other} into the current profile? This overwrites it. The stop condition stays.`)) cubePveSet({ copyFromOther: true }); }))
     ], { sub: true });
+  }
+  /* ONE mob's own timed caps (Cube Suite 3.8.0+, Normal profile). While a mob has rows they decide ITS cap, whatever the stop condition is: a row applies from its time until the
+     next, "Default" applies before the first, and with neither the mob waits for its first time. Same layout as a room's rows. */
+  const MOB_SCHED_MODES = [['exp', 'EXP cap'], ['fixed', 'Fixed cap'], ['loot', 'Loot unlock'], ['skip', 'Skip']];
+  const rowMin = (e) => e.hour * 60 + e.minute;
+  function schedRowNow(list) {                                       // the row in force now: the latest time already passed, else the default, else none
+    const now = serverMinutes(), def = (list || []).find((e) => e.noTime) || null; if (now == null) return def;
+    let act = def, best = -1; (list || []).filter((e) => !e.noTime).forEach((e) => { const t = rowMin(e); if (now >= t && t >= best) { act = e; best = t; } });
+    return act;
+  }
+  function mobSchedWord(list) {                                      // what the rows give the mob right now, in words
+    const e = schedRowNow(list);
+    if (!e) { const first = list.filter((x) => !x.noTime).sort((a, b) => rowMin(a) - rowMin(b))[0]; return first ? 'waits until ' + fmtClock(rowMin(first)) : 'no times'; }
+    return e.mode === 'fixed' ? (e.fixedCap > 0 ? 'cap ' + short(e.fixedCap) : 'no limit') : e.mode === 'loot' ? 'loot unlock' : e.mode === 'skip' ? 'skipped' : 'EXP cap';
+  }
+  function cubeMobSchedule(nodeId, m) {
+    const list = m.schedule, n = list.length, now = serverMinutes(), act = schedRowNow(list);
+    const set = (idx, o) => cubePveSet({ mobSchedule: Object.assign({ nodeId, key: m.key, idx }, o) });
+    const timed = list.map((e, idx) => ({ e, idx })).filter((x) => !x.e.noTime).sort((a, b) => rowMin(a.e) - rowMin(b.e));
+    const def = list.findIndex((e) => e.noTime), rows = (def >= 0 ? [{ e: list[def], idx: def }] : []).concat(timed);
+    const row = ({ e, idx }) => h('div', { class: 'ma-srow' + (e === act ? ' now' : '') },
+      e.noTime ? h('div', { class: 'ma-time' }, h('span', { class: 't', title: 'Applies until the first time below' }, 'Default'))
+        : timePicker(hhmm(rowMin(e)), (at) => { const [hr, mi] = at.split(':').map(Number); set(idx, { hour: hr, minute: mi }); }),
+      h('span', { class: 'arrow' }, '→'),
+      h('div', { style: { display: 'flex', gap: '6px', minWidth: 0 } },
+        dropdown(MOB_SCHED_MODES, e.mode, (v) => { set(idx, { mode: v }); }),
+        e.mode === 'fixed' ? num(() => e.fixedCap, (v) => { set(idx, { fixedCap: v }); }, { w: 64, min: 0, fmt: pveFmt, parse: parseCap }) : null),
+      h('button', { type: 'button', class: 'ma-x', title: 'Remove', onclick: (ev) => { stop(ev); set(idx, { remove: true }); } }, '✕'));
+    const addTime = (ev) => { stop(ev); const hr = now != null ? (Math.floor(now / 60) + 1) % 24 : 12; cubePveSet({ mobSchedule: { nodeId, key: m.key, add: true } }).then(() => cubePveSet({ mobSchedule: { nodeId, key: m.key, idx: n, hour: hr, minute: 0 } })); };
+    const addDefault = (ev) => { stop(ev); cubePveSet({ mobSchedule: { nodeId, key: m.key, add: true } }).then(() => cubePveSet({ mobSchedule: { nodeId, key: m.key, idx: n, noTime: true } })); };
+    const clear = (ev) => { stop(ev); cubePveSet({ mobSchedule: { nodeId, key: m.key, clear: true } }); };
+    const first = timed.length ? fmtClock(rowMin(timed[0].e)) : '';
+    return h('div', { class: 'ma-sched' },
+      h('div', { class: 'ma-sub-h' }, 'Timed caps for ' + m.name, h('span', { class: 'sp' }), h('small', { style: { whiteSpace: 'nowrap' } }, now != null ? 'server ' + fmtClock(now) : 'server clock not read yet')),
+      rows.map(row),
+      note(def < 0 && first && act === null && now != null ? `${m.name} is not fought until ${first}. Add a default to fight it earlier.` : 'Each row applies from its time until the next. While there are rows they decide this monster\'s cap.'),
+      h('div', { style: { display: 'flex', gap: '6px' } },
+        h('button', { type: 'button', class: 'ma-add', style: { flex: '1 1 0' }, onclick: addTime }, '+ Add a time'),
+        def < 0 ? h('button', { type: 'button', class: 'ma-add', style: { flex: '1 1 0' }, onclick: addDefault }, '+ Add a default') : null,
+        h('button', { type: 'button', class: 'ma-add', style: { flex: '1 1 0' }, onclick: clear }, 'Remove all')));
   }
   /* LOCAL: one room. Only what belongs to this room: which of its mobs are attacked and, in per-mob mode, each one's cap. */
   function cubePveEditor(label) {
@@ -6279,13 +6342,31 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     const sum = (m) => { const r = ruleOf(m); return r === 'cap' ? (m.cap > 0 ? 'cap ' + short(m.cap) : 'skipped') : r === 'exp' ? 'EXP cap' : r === 'loot' ? 'loot unlock' : dflt; };
     // a cube mob is edited like a boss: the same damage editor (number, quick chips, the loot ladder once its loot is known), writing the number into Cube Suite
     const io = (m) => ({ get: () => m.cap || 0, set: (n) => { cubePveSet({ mob: hasRules ? { nodeId: node.id, key: m.key, mode: 'cap', cap: n } : { nodeId: node.id, key: m.key, cap: n } }); } });
+    // a new list of timed caps starts as ONE default row that does what the mob does now, so nothing changes until a time is added
+    const startRow = (m) => {
+      const cur = sched ? schedRowNow(node.schedule || []) : null, how = sched ? (cur ? cur.mode : 'skip') : (ruleOf(m) || d.damageMode);
+      if (how === 'exp' || how === 'loot' || how === 'skip') return { mode: how, fixedCap: 0 };
+      if (how === 'cap' || how === 'monster') return m.cap > 0 ? { mode: 'fixed', fixedCap: m.cap } : { mode: 'skip', fixedCap: 0 };
+      return { mode: 'fixed', fixedCap: sched && cur ? cur.fixedCap || 0 : d.fixedDamageCap || 0 };
+    };
+    const timedBlock = (m) => {
+      if (m.schedule === null) return note('Timed caps are not part of Fast Run.');
+      if (!Array.isArray(m.schedule)) return note('Needs Cube Suite 3.8.0+ for timed caps on one monster (reload so the new version loads).');
+      if (m.schedule.length) return cubeMobSchedule(node.id, m);
+      const start = (ev) => { stop(ev); const s0 = startRow(m); cubePveSet({ mobSchedule: { nodeId: node.id, key: m.key, add: true } }).then(() => cubePveSet({ mobSchedule: { nodeId: node.id, key: m.key, idx: 0, noTime: true, mode: s0.mode, fixedCap: s0.fixedCap } })); };
+      return h('div', { style: { margin: '6px 0 0' } }, h('button', { type: 'button', class: 'ma-add', style: { width: '100%' }, onclick: start }, '+ Timed caps for this monster'),
+        note(sched ? 'Gives this monster its own times instead of the room\'s.' : 'A different cap at different server times, only for this monster.'));
+    };
     const body = (m) => {
-      const r = ruleOf(m);
+      const r = ruleOf(m), timedOn = Array.isArray(m.schedule) && m.schedule.length > 0;
+      if (sched) return h('div', { class: 'ma-pm-ed' }, timedBlock(m));                    // Scheduled: the room's rows decide, unless this monster has rows of its own
       return h('div', { class: 'ma-pm-ed' },
-        hasRules ? h('div', { style: { margin: '0 0 6px' } }, seg(RULES, r, (v) => setRule(m, v), { full: true })) : null,
+        hasRules && !timedOn ? h('div', { style: { margin: '0 0 6px' } }, seg(RULES, r, (v) => setRule(m, v), { full: true })) : null,
         !hasRules && !monster ? note('Needs Cube Suite 3.7.0+ to give one mob its own number outside Per-mob mode (reload so the new version loads).') : null,
-        r === 'cap' ? damageBlock(String(m.name).trim().toLowerCase(), io(m))
-          : note(r === 'exp' ? 'Stops at this mob\'s server EXP cap, whatever it is on each Cube.' : r === 'loot' ? 'Stops once the DMG req for this mob\'s rarest drop is reached.' : 'Follows the stop condition (' + dflt + '). Pick Number to set its own damage.'));
+        timedOn ? note('Its timed caps below decide this monster\'s cap (the rule above is not used while there are rows).')
+          : r === 'cap' ? damageBlock(String(m.name).trim().toLowerCase(), io(m))
+          : note(r === 'exp' ? 'Stops at this mob\'s server EXP cap, whatever it is on each Cube.' : r === 'loot' ? 'Stops once the DMG req for this mob\'s rarest drop is reached.' : 'Follows the stop condition (' + dflt + '). Pick Number to set its own damage.'),
+        timedBlock(m));
     };
     const row = (m) => {
       const k = node.id + ':' + m.key, open = ui.cubeMob === k;
@@ -6293,8 +6374,9 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
         h('div', { class: 'ma-pm ma-pm-h', onclick: () => { ui.cubeMob = open ? '' : k; saveUi(); draw(); } },
           sw(() => !!m.selected, (v) => { cubePveSet({ mob: { nodeId: node.id, key: m.key, selected: v } }); }, { sm: true, redraw: false }),
           h('span', { class: 'ma-pm-n' }, m.name),
-          sched ? null : h('small', { class: 'ma-pm-s' }, sum(m)), h('i', { class: 'ma-pm-c' }, open ? '▾' : '▸')),
-        open && !sched ? body(m) : null);
+          Array.isArray(m.schedule) && m.schedule.length ? h('small', { class: 'ma-pm-s', title: 'Its own timed caps' }, '⏱ ' + mobSchedWord(m.schedule))
+            : sched ? null : h('small', { class: 'ma-pm-s' }, sum(m)), h('i', { class: 'ma-pm-c' }, open ? '▾' : '▸')),
+        open ? body(m) : null);
     };
     return h('div', { class: 'ma-ed' }, head('this room only'),
       d.damageMode === 'scheduled' && node ? cubePveSchedule(node) : null,
