@@ -184,6 +184,242 @@
     watch(k, cb) { return on('state:' + k, (p) => cb(p.value, p.old)); },
   };
 
+  /* ----------------------------------------------------------- storage --- */
+  // localStorage is small (about 5 MB for the WHOLE site, shared by every script on it) and it fills up: the saved copies of Core and
+  // of every addon (hundreds of KB each) sit next to presets, journals and settings. When a write did not fit, the page used to carry on
+  // with the OLD value and an update "saved" nowhere, with no word about why. So, for every script on the page:
+  //   1. A write that does not fit first clears what can simply be downloaded again (a Core copy known to crash, the last-good Core copy,
+  //      saved addon code, the addon list), least harm first, then tries once more. Presets, journals, settings and logins are NEVER touched.
+  //   2. Core.store values that still do not fit are kept in IndexedDB (far more room) and read back from there on every load.
+  //   3. Core.storage.report() / describe() say how full it is and what fills it, so a "storage full" message can name the cause.
+  // Switch the automatic clean-up off with localStorage['core:nopatch'] = '1'.
+  const storage = (() => {
+    const ls = (() => { try { return root.localStorage; } catch (_) { return null; } })();
+    const proto = root.Storage && root.Storage.prototype;
+    const rawSet = proto && proto.setItem, rawRemove = proto && proto.removeItem;
+    let noPatch = false; try { noPatch = !!(ls && ls.getItem('core:nopatch')); } catch (_) { /* storage blocked */ }
+    const isQuota = (e) => !!e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22 || e.code === 1014);
+    const sizeOf = (k, v) => String(k).length + String(v == null ? '' : v).length;
+    const kb = (n) => (n >= 1e6 ? (n / 1e6).toFixed(2) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB');
+    const api = { runsHere: () => false };   // the addon loader sets this: does that addon run on this page?
+    let last = null, noticeAt = 0;
+    const cleared = [];
+
+    // What a key is, and how safe it is to delete. tier < 0 = never deleted; a lower tier goes first.
+    function kindOf(k) {
+      let m;
+      if (k === 'coreboot:bad') return { tier: 0, what: 'Core copy that crashed', who: '' };
+      if (k === 'coreboot:good') return { tier: 1, what: 'Core last-good copy', who: '' };
+      if (k === 'coreboot:code') return { tier: -1, what: 'Core saved copy', who: '' };
+      if ((m = /^core:code:(.+)$/.exec(k))) return { tier: api.runsHere(m[1]) ? 4 : 2, what: 'addon code', who: m[1] };
+      if (k === 'core:manifest') return { tier: 3, what: 'addon list', who: '' };
+      if (/^core:/.test(k)) return { tier: -1, what: 'Core data', who: k.replace(/^core:(\d+:)?/, '') };
+      return { tier: -1, what: 'saved data', who: k.length > 30 ? k.slice(0, 30) + '\u2026' : k };
+    }
+    const label = (x) => x.who ? x.what + ' \u00b7 ' + x.who : x.what;
+
+    function notice(msg, kind) {
+      warn(msg);
+      if (Date.now() - noticeAt < 300000) return;
+      noticeAt = Date.now();
+      try { ready.then(() => ui.toast(msg, kind === 'ok', 9000)); } catch (_) { /* no UI yet: the console line is enough */ }
+    }
+
+    // Frees at least `need` characters from what can be downloaded again. Returns how many were freed.
+    function reclaim(need, protect) {
+      if (!ls || !rawRemove) return 0;
+      const c = [];
+      try {
+        for (let i = 0; i < ls.length; i++) {
+          const k = ls.key(i); if (k === protect) continue;
+          const t = kindOf(k); if (t.tier < 0) continue;
+          c.push({ k, t, n: sizeOf(k, ls.getItem(k)) });
+        }
+      } catch (_) { return 0; }
+      c.sort((a, b) => a.t.tier - b.t.tier || b.n - a.n);
+      let freed = 0; const gone = [];
+      for (const x of c) {
+        if (freed >= need) break;
+        try { rawRemove.call(ls, x.k); freed += x.n; gone.push(x); } catch (_) { /* leave it */ }
+      }
+      if (gone.length) {
+        gone.forEach((x) => cleared.push({ key: x.k, chars: x.n, at: Date.now() }));
+        if (cleared.length > 40) cleared.splice(0, cleared.length - 40);
+        const names = gone.map(label).join(', ');
+        notice('Browser storage was full \u2014 cleared ' + kb(freed) + ' of saved copies that download again when needed (' + names + ').', 'ok');
+      }
+      return freed;
+    }
+
+    // Every localStorage.setItem on the page, by any script, now clears space and retries once when the quota is hit.
+    if (proto && rawSet && !noPatch) {
+      proto.setItem = function (k, v) {
+        try { return rawSet.call(this, k, v); } catch (err) {
+          if (this !== ls || !isQuota(err)) throw err;
+          let old = 0; try { old = sizeOf(k, ls.getItem(k)); } catch (_) { /* */ }
+          last = { key: String(k), chars: sizeOf(k, v), at: Date.now() };
+          if (reclaim(Math.max(0, sizeOf(k, v) - old) + 1024, String(k)) > 0) {
+            try { return rawSet.call(this, k, v); } catch (e2) { err = e2; }
+          }
+          last.stillFull = true;
+          notice('Browser storage is full and could not save \u201c' + label(kindOf(String(k))) + '\u201d. ' + describe(3));
+          throw err;
+        }
+      };
+    }
+
+    function report() {
+      const items = []; let total = 0;
+      try {
+        for (let i = 0; i < ls.length; i++) {
+          const k = ls.key(i), n = sizeOf(k, ls.getItem(k)), t = kindOf(k); total += n;
+          items.push({ key: k, chars: n, what: t.what, who: t.who, reclaimable: t.tier >= 0 });
+        }
+      } catch (_) { /* storage blocked */ }
+      items.sort((a, b) => b.chars - a.chars);
+      const byKind = {}; items.forEach((x) => { byKind[x.what] = (byKind[x.what] || 0) + x.chars; });
+      return { chars: total, size: kb(total), items, byKind, overflow: [...ovf.keys()], code: code.stats(), lastFailure: last, cleared: cleared.slice() };
+    }
+    function describe(n) {
+      const r = report();
+      return 'This site\u2019s browser storage holds about ' + r.size + ' (browsers allow around 5 MB). Biggest: '
+        + r.items.slice(0, n || 4).map((x) => label(x) + ' ' + kb(x.chars)).join('; ') + '.';
+    }
+
+    /* Overflow: Core.store values that do not fit in localStorage live in IndexedDB. They are loaded into memory before any
+       addon runs (see startAddons), so Core.store.get() stays synchronous. */
+    const ovf = new Map();                       // full key -> JSON text
+    let idbWarned = false;
+    const hasIdb = () => { try { return typeof indexedDB !== 'undefined' && !!indexedDB; } catch (_) { return false; } };
+    const dbs = new Map();                      // database name -> Promise<IDBDatabase>
+    function idbOpen(name, store) {
+      name = name || 'core-storage'; store = store || 'kv';
+      const hit = dbs.get(name); if (hit) return hit;
+      const pr = new Promise((res, rej) => {
+        let r; try { r = indexedDB.open(name, 1); } catch (e) { rej(e); return; }
+        r.onupgradeneeded = () => { try { r.result.createObjectStore(store); } catch (_) { /* exists */ } };
+        r.onsuccess = () => {
+          const db = r.result;
+          db.onversionchange = () => { try { db.close(); } catch (_) { /* */ } dbs.delete(name); };   // never block another tab's upgrade
+          db.onclose = () => dbs.delete(name);
+          res(db);
+        };
+        r.onerror = () => rej(r.error || new Error('indexedDB open failed'));
+        r.onblocked = () => rej(new Error('indexedDB blocked'));
+      }).catch((e) => { dbs.delete(name); throw e; });
+      dbs.set(name, pr); return pr;
+    }
+    function idbRun(mode, fn, name, store) {
+      store = store || 'kv';
+      return idbOpen(name, store).then((db) => new Promise((res, rej) => {
+        let out; const t = db.transaction(store, mode);
+        t.oncomplete = () => res(out);
+        t.onerror = t.onabort = () => rej(t.error || new Error('indexedDB transaction failed'));
+        out = fn(t.objectStore(store));
+      }));
+    }
+    const idbFail = (what, e) => { if (!idbWarned) { idbWarned = true; warn('IndexedDB ' + what + ' failed; overflow data is kept in memory for this page only', e); } };
+    const idbPut = (k, raw) => (hasIdb() ? idbRun('readwrite', (st) => { st.put(raw, k); }).catch((e) => idbFail('write', e)) : Promise.resolve());
+    const idbDel = (k) => (hasIdb() ? idbRun('readwrite', (st) => { st.delete(k); }).catch((e) => idbFail('delete', e)) : Promise.resolve());
+
+    const loaded = (async () => {
+      if (!hasIdb()) return;
+      try {
+        const rq = {};
+        await idbRun('readonly', (st) => { rq.k = st.getAllKeys(); rq.v = st.getAll(); });
+        (rq.k.result || []).forEach((k, i) => { if (!/^big:/.test(k) && !ovf.has(k)) ovf.set(k, rq.v.result[i]); });
+      } catch (e) { idbFail('read', e); }
+    })();
+
+    /* The saved copy of every addon (about 2.2 MB of text, more than half of what localStorage allows for the whole site) lives in its own
+       IndexedDB database instead. Records are kept as plain objects (no JSON round trip of a 600 KB string) and read into memory once
+       at start, so Core's loader still reads them synchronously. If IndexedDB is not available, the old localStorage copy is used as before.
+       Copies that older versions left in localStorage are moved across the first time (the newer of the two wins), freeing that space. */
+    const CODE_DB = 'core-code', mem = new Map();
+    let codeOk = false;
+    const lsCode = (id) => { try { return JSON.parse(ls.getItem('core:code:' + id) || 'null'); } catch (_) { return null; } };
+    const lsCodeIds = () => { const ids = []; try { for (let i = 0; i < ls.length; i++) { const k = ls.key(i); if (k && k.indexOf('core:code:') === 0) ids.push(k.slice(10)); } } catch (_) { /* */ } return ids; };
+    const rmLs = (id) => { try { (rawRemove ? rawRemove.call(ls, 'core:code:' + id) : ls.removeItem('core:code:' + id)); } catch (_) { /* */ } };
+    const codeLoaded = (async () => {
+      if (!hasIdb()) return;
+      try {
+        const rq = {};
+        await idbRun('readonly', (st) => { rq.k = st.getAllKeys(); rq.v = st.getAll(); }, CODE_DB, 'code');
+        (rq.k.result || []).forEach((k, i) => { const v = rq.v.result[i]; if (v && typeof v === 'object' && v.code) mem.set(String(k), v); });
+        codeOk = true;
+      } catch (e) { idbFail('code read', e); return; }
+      for (const id of lsCodeIds()) {                       // one-time move of the old localStorage copies
+        const old = lsCode(id), cur = mem.get(id);
+        try {
+          if (old && old.code && (!cur || (old.ts || 0) > (cur.ts || 0))) {
+            await idbRun('readwrite', (st) => { st.put(old, id); }, CODE_DB, 'code');
+            mem.set(id, old);
+          }
+          rmLs(id);                                         // only after the copy is safely in IndexedDB (or a newer one already was)
+        } catch (e) { idbFail('code migration', e); break; }
+      }
+    })();
+    const code = {
+      peek: (id) => mem.get(String(id)) || null,           // synchronous: what was read at start or saved since
+      saved: () => codeOk,
+      // Resolves true once the copy is saved somewhere that survives a reload. Never rejects.
+      async put(id, rec) {
+        id = String(id);
+        if (codeOk) {
+          try { await idbRun('readwrite', (st) => { st.put(rec, id); }, CODE_DB, 'code'); mem.set(id, rec); rmLs(id); return true; }
+          catch (e) { idbFail('code write', e); }
+        }
+        try { ls.setItem('core:code:' + id, JSON.stringify(rec)); mem.set(id, rec); return true; } catch (_) { return false; }
+      },
+      async del(id) {
+        id = String(id); mem.delete(id); rmLs(id);
+        if (codeOk) { try { await idbRun('readwrite', (st) => { st.delete(id); }, CODE_DB, 'code'); } catch (e) { idbFail('code delete', e); } }
+      },
+      legacy: (id) => lsCode(id),                          // a copy still in localStorage (IndexedDB unavailable or not read yet)
+      stats() { let chars = 0; mem.forEach((v) => { chars += (v.code || '').length; }); return { where: codeOk ? 'IndexedDB' : 'localStorage', count: mem.size, chars }; },
+    };
+
+    const bc = (() => { try { return typeof BroadcastChannel === 'function' ? new BroadcastChannel('core:storage') : null; } catch (_) { return null; } })();
+    if (bc) bc.onmessage = (ev) => {
+      const m = ev && ev.data; if (!m || typeof m.key !== 'string') return;
+      if (m.raw == null) ovf.delete(m.key); else ovf.set(m.key, m.raw);
+      if (api.onExternal) api.onExternal(m.key, m.raw == null ? (ls ? ls.getItem(m.key) : null) : m.raw);
+    };
+    const tell = (key, raw) => { try { if (bc) bc.postMessage({ key, raw }); } catch (_) { /* */ } };
+
+    // The text last saved under `key`: the overflow copy when there is one (it is always the newer), else localStorage.
+    function read(key) { if (ovf.has(key)) return ovf.get(key); try { return ls.getItem(key); } catch (_) { return null; } }
+    // Saves `raw`. Returns 'local' (normal), 'overflow' (IndexedDB) or 'memory' (nowhere to put it: kept for this page only).
+    function save(key, raw) {
+      try {
+        ls.setItem(key, raw);
+        if (ovf.has(key)) { ovf.delete(key); idbDel(key); tell(key, null); }
+        return 'local';
+      } catch (_) { /* did not fit even after clearing: IndexedDB below */ }
+      ovf.set(key, raw);
+      tell(key, raw);
+      idbPut(key, raw);
+      if (!hasIdb()) notice('Browser storage is full and IndexedDB is not available, so \u201c' + label(kindOf(key)) + '\u201d is only kept until this page closes. ' + describe(3));
+      return hasIdb() ? 'overflow' : 'memory';
+    }
+
+    // Plain async key/value for big things an addon would rather not put in localStorage at all (a journal, a cache).
+    const idb = {
+      async get(k) { if (!hasIdb()) return undefined; const rq = {}; await idbRun('readonly', (st) => { rq.r = st.get('big:' + k); }); const v = rq.r.result; return v == null ? undefined : JSON.parse(v); },
+      async set(k, v) { if (!hasIdb()) throw new Error('IndexedDB is not available'); const raw = JSON.stringify(v); await idbRun('readwrite', (st) => { st.put(raw, 'big:' + k); }); return v; },
+      async del(k) { if (hasIdb()) await idbRun('readwrite', (st) => { st.delete('big:' + k); }); },
+      async keys() { if (!hasIdb()) return []; const rq = {}; await idbRun('readonly', (st) => { rq.r = st.getAllKeys(); }); return (rq.r.result || []).filter((k) => /^big:/.test(k)).map((k) => k.slice(4)); },
+    };
+
+    async function estimate() {   // what the browser itself says: whole-origin usage (localStorage + IndexedDB) and whether it may evict
+      const n = root.navigator && root.navigator.storage, out = {};
+      try { if (n && n.estimate) { const e = await n.estimate(); out.usage = e.usage; out.quota = e.quota; } } catch (_) { /* */ }
+      try { if (n && n.persisted) out.persistent = await n.persisted(); } catch (_) { /* */ }
+      return out;
+    }
+    return Object.assign(api, { ready: Promise.all([loaded, codeLoaded]).then(() => {}), read, save, reclaim, report, describe, idb, isQuota, code, estimate });
+  })();
+
   /* ------------------------------------------------------------- store --- */
   // One JSON blob per namespace. opts.key lets you keep an existing localStorage
   // key (string or () => string) so current presets keep working untouched.
@@ -192,21 +428,22 @@
     const keyOf = () => (o.key ? (typeof o.key === 'function' ? o.key() : o.key) : 'core:' + player.id() + ':' + ns);
     const fresh = () => (o.def === undefined ? undefined : JSON.parse(JSON.stringify(o.def)));
     const api = {
-      get() { try { const raw = localStorage.getItem(keyOf()); return raw == null ? fresh() : JSON.parse(raw); } catch (_) { return fresh(); } },
-      set(v) { try { localStorage.setItem(keyOf(), JSON.stringify(v)); } catch (e) { warn('store write failed', ns, e); } dispatch('store:' + ns, v); return v; },
+      get() { try { const raw = storage.read(keyOf()); return raw == null ? fresh() : JSON.parse(raw); } catch (_) { return fresh(); } },
+      // Saved in localStorage; if that is full (after clearing what can be downloaded again) it goes to IndexedDB instead, and get() reads it from there.
+      set(v) { try { storage.save(keyOf(), JSON.stringify(v)); } catch (e) { warn('store write failed', ns, e); } dispatch('store:' + ns, v); return v; },
       update(fn) { const cur = api.get(); const r = fn(cur); return api.set(r === undefined ? cur : r); },
       watch: (cb) => on('store:' + ns, cb),
     };
     storeKeys.set(ns, keyOf);
     return api;
   }
-  root.addEventListener('storage', (e) => {
-    storeKeys.forEach((keyOf, ns) => {
-      if (keyOf() !== e.key) return;
-      let v; try { v = e.newValue == null ? undefined : JSON.parse(e.newValue); } catch (_) { return; }
-      dispatch('store:' + ns, v);
-    });
+  const fireStore = (key, text) => storeKeys.forEach((keyOf, ns) => {
+    if (keyOf() !== key) return;
+    let v; try { v = text == null ? undefined : JSON.parse(text); } catch (_) { return; }
+    dispatch('store:' + ns, v);
   });
+  root.addEventListener('storage', (e) => fireStore(e.key, storage.read(e.key) != null && e.newValue != null ? storage.read(e.key) : e.newValue));
+  storage.onExternal = fireStore;      // another tab moved a value to / from IndexedDB
 
   /* --------------------------------------------------------------- net --- */
   const net = (() => {
@@ -979,13 +1216,16 @@
       return text;
     } finally { clearTimeout(timer); }
   }
-  function readAnyCode(e) { try { return JSON.parse(localStorage.getItem(ck(e.id)) || 'null'); } catch (_) { return null; } }
-  function readCode(e) { try { const r = JSON.parse(localStorage.getItem(ck(e.id)) || 'null'); return r && r.url === e.url ? r : null; } catch (_) { return null; } }
+  // The saved copies live in IndexedDB and are read into memory before addons start (storage.code); a copy that is still in localStorage
+  // (IndexedDB unavailable, or not moved across yet) is found as before.
+  function readAnyCode(e) { return storage.code.peek(e.id) || storage.code.legacy(e.id); }
+  function readCode(e) { const r = readAnyCode(e); return r && r.url === e.url ? r : null; }
   // true when the copy was really saved. (A failed write used to be swallowed: the "updated" toast fired anyway, the reload ran the
   // old code again, and nothing said why.) `ver` is the label shown in the Addons panel; it is the manifest's version unless told otherwise.
-  function writeCode(e, code, ver) {
-    try { localStorage.setItem(ck(e.id), JSON.stringify({ url: e.url, ver: ver !== undefined ? ver : (e.version || ''), code, ts: Date.now(), checked: Date.now() })); return true; }
-    catch (err) { warn('could not cache "' + e.id + '" (' + ((err && err.name) || 'storage full') + '): the update is NOT saved'); return false; }
+  async function writeCode(e, code, ver) {
+    const rec = { url: e.url, ver: ver !== undefined ? ver : (e.version || ''), code, ts: Date.now(), checked: Date.now() };
+    if (await storage.code.put(e.id, rec)) return true;
+    warn('could not cache "' + e.id + '": neither IndexedDB nor localStorage had room, so the update is NOT saved'); return false;
   }
   // Identifies exactly which text is RUNNING right now (the saved copy can already be newer than that).
   function codeHash(t) { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16) + ':' + t.length; }
@@ -1024,7 +1264,7 @@
         if (rec.code === t && root.__coreShaError) ver = rec.ver;   // could not confirm: stay honest, ask again next load
       }
       const differs = s.ran ? codeHash(t) !== s.ran : !!(!rec || t !== rec.code);
-      const saved = writeCode(e, t, ver);
+      const saved = await writeCode(e, t, ver);
       if (quiet) { if (saved) { s.from = 'cache'; s.bytes = t.length; s.ver = ver; } return; }
       if (differs && saved) { s.update = true; updatedToast(e); }
       else if (differs) ready.then(() => ui.toast('"' + (e.name || e.id) + '" has an update, but this site\u2019s browser storage is full, so it could not be saved', false, 12000));
@@ -1131,8 +1371,11 @@
     try { exec(e, await prepare(e)); } catch (err) { s.state = 'error'; s.err = String((err && err.message) || err); }
   }
   async function startAddons() {
+    // Values that live in IndexedDB (storage was full) must be in memory before any addon reads its saved data. Bounded: a slow disk must not hold the addons back.
+    try { await Promise.race([storage.ready, sleep(1500)]); } catch (_) { /* */ }
     try { await loadManifest(); } catch (err) { warn('manifest failed', err); }
     const list = entries(), off = new Set(cfg.get().off);
+    storage.runsHere = (id) => { const e = list.find((x) => x.id === id); return !!e && !off.has(id) && entryMatches(e); };   // clean-up leaves the code of addons running here for last
     const jobs = list.map((e) => {
       const s = rstat(e.id);
       if (off.has(e.id)) { s.state = 'off'; return null; }
@@ -1162,6 +1405,7 @@
   function removeCustom(id) {
     cfg.update((c) => { c.custom = c.custom.filter((x) => x.id !== id); });
     try { localStorage.removeItem(ck(id)); } catch (_) { /* */ }
+    storage.code.del(id);
     ui.toast('Removed "' + id + '" \u2014 reload to unload it');
     float.refresh('addons');
   }
@@ -1207,7 +1451,7 @@
       await Promise.all(others.map(async (e) => {
         try {
           const rec = readAnyCode(e), t = await fetchCode(e, true), s = rstat(e.id);
-          if (writeCode(e, t)) { s.from = 'cache'; s.bytes = t.length; s.ver = e.version || ''; if (!rec || rec.code !== t) refreshedOthers.push(e.name || e.id); }
+          if (await writeCode(e, t)) { s.from = 'cache'; s.bytes = t.length; s.ver = e.version || ''; if (!rec || rec.code !== t) refreshedOthers.push(e.name || e.id); }
           else unsaved++;
         } catch (err) { failed++; warn('update check of "' + e.id + '" failed:', (err && err.message) || err); }
       }));
@@ -1217,12 +1461,12 @@
           // "ready" = what is RUNNING differs from the newest file. (Comparing with the saved copy said "up to date" while the page
           // still ran old code whenever a background refresh had already saved the new file.) No saved copy and nothing running = nothing to update.
           if (s.ran ? codeHash(t) !== s.ran : !!(rec && rec.code && rec.code !== t)) s.update = true;
-          if (!writeCode(e, t)) unsaved++;
+          if (!(await writeCode(e, t))) unsaved++;
         } catch (err) { failed++; warn('update check of "' + e.id + '" failed:', (err && err.message) || err); }
       }));
       // Core itself: the bootstrap saves a newer core.js for the next load, same as an addon.
       const boot = root.__coreBoot;
-      if (boot) { try { await boot.check(true); } catch (_) { failed++; } }
+      if (boot) { try { const r = await boot.check(true); if (r && r.unsaved) unsaved++; } catch (_) { failed++; } }
       const ready = [].concat(boot && boot.pending() ? ['Core'] : [], list.filter((e) => rstat(e.id).update).map((e) => e.name || e.id));
       const note = (failed ? ' (' + failed + ' could not be checked)' : '') + (unsaved ? ' (' + unsaved + ' could not be saved: this site\u2019s browser storage is full)' : '')
         + (refreshedOthers.length ? ' \u2014 ' + refreshedOthers.join(', ') + ' refreshed for ' + (refreshedOthers.length > 1 ? 'their own pages' : 'its own page') : '');
@@ -3518,10 +3762,10 @@
 
   /* ------------------------------------------------------------ export --- */
   const Core = {
-    __isCore: true, apiLevel: API, version: '3.20.5', debug: false, tabId: TAB,
+    __isCore: true, apiLevel: API, version: '3.21.0', debug: false, tabId: TAB,
     esc, sleep, debounce, fmt, int, compact, parseNum, parseJson,
     on, off, once, emit,
-    state, store, player,
+    state, store, storage, player,
     net, pages, dom, cookies, ui, me, clock, csrf, lock, keepAlive, tab, potions, auth,
     model: coord.model, tx: coord.tx,
     module: module_, use, get, status,
