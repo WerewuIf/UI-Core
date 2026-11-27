@@ -544,23 +544,59 @@
   }
 
   // ---- journal: the one in-flight request, written BEFORE it is sent --------------------------
-  function readJournal() {
+  // The journal lives in IndexedDB first: its quota is large and separate from localStorage's ~5 MB, which the whole site and every addon share (a full localStorage
+  // used to make the journal write fail: "Could not write the safety journal", and Auto switched itself off). localStorage (the userscript's key) stays as a best-effort mirror
+  // and as the fallback when IndexedDB is unavailable. The journal is tiny; it is read from memory (jMem), refreshed by loadJournal() before every check.
+  const JDB = (() => {
+    const DB = 'veyra_stat_autobuilder', STORE = 'kv', KEY = 'journal';
+    let dbp = null;
+    const open = () => dbp || (dbp = new Promise((res, rej) => {
+      try {
+        const r = indexedDB.open(DB, 1);
+        r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(STORE)) r.result.createObjectStore(STORE); };
+        r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); dbp = null; }; res(r.result); };
+        r.onerror = () => rej(r.error || new Error('indexedDB open failed'));
+        r.onblocked = () => rej(new Error('indexedDB blocked'));
+      } catch (e) { rej(e); }
+    }).catch((e) => { dbp = null; throw e; }));
+    const run = (mode, make) => open().then((db) => new Promise((res, rej) => {
+      const t = db.transaction(STORE, mode), rq = make(t.objectStore(STORE));
+      t.oncomplete = () => res(rq.result);
+      t.onerror = () => rej(t.error || new Error('indexedDB transaction failed'));
+      t.onabort = () => rej(t.error || new Error('indexedDB transaction aborted'));
+    }));
+    return { get: () => run('readonly', (s) => s.get(KEY)), put: (v) => run('readwrite', (s) => s.put(v, KEY)), del: () => run('readwrite', (s) => s.delete(KEY)) };
+  })();
+  let jMem = null;
+  const validJournal = (j) => !!(j && typeof j.id === 'string' && STATS.includes(j.stat) && ALLOWED_AMOUNTS.includes(j.amount) && j.before && typeof j.csrf === 'string' && typeof j.view === 'string');
+  function readJournal() { return validJournal(jMem) ? jMem : null; }   // (an unreadable journal counts as no journal)
+  async function loadJournal() {                                          // IndexedDB is the truth when it answers; the old localStorage copy is used only when IndexedDB is empty (a journal written before this version) or unavailable
+    let idbOk = false, j = null;
+    try { j = await JDB.get(); idbOk = true; } catch (_e) { /* no IndexedDB here: localStorage below */ }
+    if (!validJournal(j)) { j = null; try { const l = journalStore.get(); if (validJournal(l)) j = l; } catch (_e) { /* */ } }
+    jMem = j;
+    return idbOk;
+  }
+  async function writeJournal(j) {
+    let ok = false;
+    try { await JDB.put(j); const back = await JDB.get(); ok = !!back && back.id === j.id; } catch (_e) { ok = false; }   // read it back: no journal on disk means nothing gets spent
+    try { localStorage.setItem(JOURNAL_KEY, JSON.stringify(j)); if (!ok) { const b = JSON.parse(localStorage.getItem(JOURNAL_KEY)); ok = !!b && b.id === j.id; } } catch (_e) { /* mirror only */ }
+    if (ok) jMem = j;
+    return ok;
+  }
+  async function clearJournal() {
+    jMem = null;                                                          // readJournal() treats this as "no journal"
+    try { localStorage.removeItem(JOURNAL_KEY); } catch (_e) { /* */ }   // (removing always works, even when storage is full)
+    try { await JDB.del(); } catch (_e) { /* IndexedDB unavailable: the mirror was the only copy */ }
+  }
+  // Why a write failed, in one line: how full localStorage is and what fills it (so the cause can be found and cleaned up).
+  function storageHint() {
     try {
-      const j = journalStore.get();
-      if (j && typeof j.id === 'string' && STATS.includes(j.stat) && ALLOWED_AMOUNTS.includes(j.amount) && j.before && typeof j.csrf === 'string' && typeof j.view === 'string') return j;
-    } catch (_e) {
-      /* unreadable journal counts as no journal */
-    }
-    return null;
-  }
-  function writeJournal(j) {
-    journalStore.set(j);
-    // Core.store swallows write errors, so read it back: no journal on disk means nothing gets spent.
-    const back = journalStore.get();
-    return !!back && back.id === j.id;
-  }
-  function clearJournal() {
-    journalStore.set(null); // readJournal() treats this as "no journal"
+      let tot = 0; const rows = [];
+      for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i), n = (k.length + String(localStorage.getItem(k) || '').length) * 2; tot += n; rows.push([k, n]); }
+      rows.sort((a, b) => b[1] - a[1]);
+      return 'Browser storage holds about ' + (tot / 1048576).toFixed(1) + ' MB; biggest: ' + rows.slice(0, 3).map(([k, n]) => k.slice(0, 44) + ' ' + Math.round(n / 1024) + ' KB').join(', ') + '.';
+    } catch (_e) { return ''; }
   }
 
   // Sends one journaled request. The same request_id is used for every attempt and for any later
@@ -650,24 +686,24 @@
       t: Date.now(),
       before: { points: latest.points, attack: latest.attack, defense: latest.defense, stamina: latest.stamina }
     };
-    if (!writeJournal(j)) throw new Error('Could not write the safety journal - nothing was spent.');
+    if (!(await writeJournal(j))) { const e = new Error('Could not write the safety journal - nothing was spent. ' + storageHint()); e.storage = true; throw e; }
 
     try {
       await postAllocation(j);
     } catch (e) {
       // Refused on the very first send: the server did not apply it.
       if (e.isRejection && e.attempt === 0) {
-        clearJournal();
+        await clearJournal();
         throw e;
       }
       // Rejected after earlier attempts: the server has answered, so compare the real numbers.
       if (e.isRejection) {
         const outcome = await settleJournal(j);
         if (outcome === 'applied') {
-          clearJournal();
+          await clearJournal();
           return;
         }
-        clearJournal();
+        await clearJournal();
         if (outcome === 'not-applied') throw e;
         throw fatal('Your ' + NAME[stat] + ' changed by an unexpected amount during allocation (something else spent points). Check your stats, then turn auto back on.');
       }
@@ -675,7 +711,7 @@
       // run replays this exact request_id before anything else is spent.
       throw e;
     }
-    clearJournal();
+    await clearJournal();
   }
 
   // Splits any amount into allowed chunks, one journaled request per chunk.
@@ -694,6 +730,7 @@
   // Finishes a request left over from an interrupted run (page reload, closed tab, dropped connection).
   // Returns true when nothing is pending any more, false when it could not be settled yet.
   async function recoverJournal() {
+    await loadJournal();
     const j = readJournal();
     if (!j) return true;
     setStatus('Finishing an interrupted allocation (' + j.amount + ' ' + SHORT[j.stat] + ')...');
@@ -704,12 +741,12 @@
         if (!e.isRejection) throw e;
         const outcome = await settleJournal(j);
         if (outcome === 'unknown') {
-          clearJournal();
+          await clearJournal();
           disableAuto('Stopped: your ' + NAME[j.stat] + ' changed by an unexpected amount around an interrupted allocation. Check your stats, then turn auto back on.');
           return false;
         }
       }
-      clearJournal();
+      await clearJournal();
       await fetchStats();
       syncUI();
       return true;
@@ -823,7 +860,7 @@
       }
       setStatus(msg);
     } catch (e) {
-      failStreak++;
+      if (!e.storage) failStreak++;                                   // (a storage problem is not an allocation failure: it never switches Auto off)
       try {
         await fetchStats(); // refresh numbers and tokens from the server before anything else
       } catch (_e) {
@@ -831,6 +868,7 @@
       }
       if (e.fatal) disableAuto('Stopped: ' + e.message);
       else if (manual) setStatus('Error: ' + e.message);
+      else if (e.storage) setStatus('Error: ' + e.message + ' Auto stays on and tries again at the next check.');
       else if (failStreak >= 2) disableAuto('Stopped after repeated errors: ' + e.message);
       else setStatus('Error: ' + e.message + ' - will re-check and try once more.');
     } finally {
@@ -910,6 +948,7 @@
     try {
       await fetchStats();
       syncUI();
+      if (!state.enabled) await loadJournal();
       if (state.enabled || readJournal()) await exclusiveRun(false);
       else setStatus('Not running.');
     } catch (e) {
