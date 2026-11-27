@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.19',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.20',
   // Offered to other addons through Core capabilities (guides/CAPABILITIES.md):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.15.19';
+const ID = 'automator', VERSION = '1.15.20';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -368,6 +368,8 @@ const Me = {
 function serverMinutes() {
   try { const p = Core.clock.parts(); return p && p.known ? p.hour * 60 + p.minute : null; } catch (_) { return null; }
 }
+// Server clock in ms (falls back to the device clock until a page with the top bar was seen). Shared: Guild and Panel both count cooldowns from it.
+const nowMs = () => { try { const n = Core.me.serverNow(); if (n > 1e12) return n; } catch (_) { /* no server clock yet */ } return Date.now(); };
 function parseClock(str) {   // "HH:MM" or "H:MM AM/PM" -> 'HH:MM' | null
   const m = String(str || '').trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i); if (!m) return null;
   let h = parseInt(m[1], 10); const mi = m[2] != null ? parseInt(m[2], 10) : 0; const ap = m[3] && m[3].toLowerCase();
@@ -4318,7 +4320,6 @@ const Guild = (() => {
   const MIN = 60000, DONE_RE = /item donated|donated (?:item|successfully)|already donated|quest accepted|accepted quest|quest completed|quest finished|already completed|already active/i;
   const ok200 = (j, text) => !!(j && (j.status === 'success' || j.status === 'ok' || j.ok === true || j.success === true)) || DONE_RE.test(String((j && (j.message || j.msg)) || text || ''));
   const msgOf = (r) => String((r && r.json && (r.json.message || r.json.msg || r.json.error)) || (r && r.text && !/^\s*</.test(r.text) ? r.text : '') || '').replace(/\s+/g, ' ').trim().slice(0, 160);
-  const nowMs = () => { try { const n = Core.me.serverNow(); if (n > 1e12) return n; } catch (_) { /* no server clock yet */ } return Date.now(); };
   const left = (r) => (r.progress ? Math.max(0, r.progress.total - r.progress.current) : Math.max(0, (r.meta.amountNeeded || 0)));
   const kinds = () => cfg.tasks.guild;
 
