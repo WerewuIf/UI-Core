@@ -41,6 +41,9 @@
  * Automator stops showing "working"), and a follow pin / ?instance_id= is only believed while that Cube is on the open list (a stale pin is dropped). An unreadable page (login, error, network) changes nothing.
  * v3.6.5: status().view = PvP joins / cap / FFA and the Shadow army slots as data ({ pvp, schedClear, ffaProgress, sa }), published with the status. The Automator's Overview reads it; without it
  * (the key was missing before) its Cube card said "PvP and Shadow army are not read yet" forever. null until PvP has been scanned once for the Cube.
+ * v3.7.0: (1) status().nodes pills now carry a third item: the cooldown END as a timestamp ([kind, text, until]), so the Automator can show a live countdown
+ * without the status being rewritten every second (rounded to 10 s). (2) Per-mob stop rule: every PvE mob can override the profile's stop condition with its own
+ * (exp | loot | cap = its own damage number) - cube.pve.set({ mob: { nodeId, key, mode?: ''|'exp'|'loot'|'cap', cap? } }); cube.pve.get() mobs carry `mode`. Both profiles (Normal and Fast Run).
  * v3.6.4: new capability cube.tyrant.auto(bool) for the Automator: while on, Tyrant Conclave (node 9) automation is switched on for the current Cube AND again for every new Cube
  * (the new-Cube reset to OFF still happens, the Automator's request then switches it back on). Off = the Automator lets go: if IT switched Tyrant on, it is switched off again
  * (a Tyrant you ticked yourself stays). status() also carries `tyrant` (the toggle) and `tyrantAuto` (the Automator's request).
@@ -54,15 +57,15 @@
  *   set -> { useStaminaPotion?, staminaPotionExpCap?, useHpPotion?, copyFromOther?: true, node?: { nodeId, selected } (a whole room on / off),
  *            schedule?: { nodeId, add } | { nodeId, idx, remove | hour | minute | noTime | mode | fixedCap } }
  * v3.6.0: the PvE damage settings are a capability, so the Automator can show and edit them WITHOUT a Cube being open (it used to have no way to reach them):
- *   cube.pve.get()  -> { ok, profile: 'normal'|'fast', damageMode, fixedDamageCap, damageModel, nodes: [{ id, label, mobs: [{ key, name, selected, cap }] }] }   (sync)
- *   cube.pve.set({ damageMode?, damageModel?, fixedDamageCap?, mob?: { nodeId, key, selected?, cap? } })   the same profile the Cube panel edits (Normal or Fast Run, whichever is active)
+ *   cube.pve.get()  -> { ok, profile: 'normal'|'fast', damageMode, fixedDamageCap, damageModel, nodes: [{ id, label, mobs: [{ key, name, selected, cap, mode }] }] }   (sync)
+ *   cube.pve.set({ damageMode?, damageModel?, fixedDamageCap?, mob?: { nodeId, key, selected?, cap?, mode?: ''|'exp'|'loot'|'cap' } })   the same profile the Cube panel edits (Normal or Fast Run, whichever is active)
  * The mobs of a node are the known ones + every one seen so far (pveGetNodeMobEntries), exactly the list the panel shows, so a node is never empty.
  * v3.5.6: status().nodes = the node pills as data ({ pvp, sa, pve }: [[kind, text], ...]), published by the engine tab, so another tab or the Automator can show the nodes.
  * v3.5.5: cube.settings.set({ node7MatchNo, node8MatchNo, isLeader }); status() also reports `leader`; the Cube page takes the engine over from a headless tab (the panel lives there).
  * v3.5.4: new capability cube.master.set(bool) so the Automator can switch Cube Suite's automation on / off (status().master already reported it, nothing could set it).
  * NOTE: addons.json must NOT give cube-suite a "match": this is a service that runs on any page. With a match Core skips it everywhere else and no cube.* capability exists there. */
 Core.module({
-  id: 'cube-suite', name: 'Cube Suite', icon: '🧊', version: '3.6.6',
+  id: 'cube-suite', name: 'Cube Suite', icon: '🧊', version: '3.7.0',
   provides: (api) => api && api.status ? {
     'cube.status':         { fn: api.status,    doc: 'what Cube Suite is doing (shared across tabs)', returns: '{ ok, mode, master, background, follow, running, instanceId, cleared, fastTargets }' },
     'cube.mode.set':       { fn: api.setMode,   doc: "switch Fast Run / Normal", args: "'fast' | 'normal'" },
@@ -73,8 +76,8 @@ Core.module({
     'cube.fastrun.start':  { fn: api.startFastRun, doc: 'follow that Cube, Fast Run on, automation on, background on', args: '{ instanceId }' },
     'cube.tyrant.auto':    { fn: api.setTyrantAuto, doc: 'on = Tyrant Conclave (node 9) automation is on for this Cube and for every new Cube; off = the Automator lets go (what it switched on goes off again)', args: 'boolean' },
     'cube.log.get':        { fn: api.logGet,    doc: 'the Cube Suite log of every tab, newest last; a shared "cube:log" event pings when it grew', args: '{ since?: ms timestamp, limit?: number }', returns: '{ ok, lines: [{ time, at, source: pvp|sa|pve|sys, level: info|warn|error, msg }] }' },
-    'cube.pve.get':        { fn: api.pveGet,    doc: 'PvE damage settings of the active profile (or args.profile) + every node\'s mobs (selected, cap); works with no Cube open', args: '{ profile?: normal|fast }', returns: '{ ok, profile, active, damageMode, fixedDamageCap, damageModel, nodes: [{ id, label, mobs: [{ key, name, selected, cap }] }] }' },
-    'cube.pve.set':        { fn: api.pveSet,    doc: 'change the PvE damage settings of the active profile (same as the Cube panel); works with no Cube open', args: '{ profile?: normal|fast (default: the active one), damageMode?: exp|fixed|monster|loot|scheduled, damageModel?: eco|fast, fixedDamageCap?: number, useStaminaPotion?: boolean, staminaPotionExpCap?: number, useHpPotion?: boolean, copyFromOther?: true, mob?: { nodeId, key, selected?: boolean, cap?: number }, node?: { nodeId, selected: boolean }, schedule?: { nodeId, add?: true, idx?: number, remove?: true, hour?, minute?, noTime?, mode?, fixedCap? } }' },
+    'cube.pve.get':        { fn: api.pveGet,    doc: 'PvE damage settings of the active profile (or args.profile) + every node\'s mobs (selected, cap); works with no Cube open', args: '{ profile?: normal|fast }', returns: '{ ok, profile, active, damageMode, fixedDamageCap, damageModel, nodes: [{ id, label, mobs: [{ key, name, selected, cap, mode }] }] }' },
+    'cube.pve.set':        { fn: api.pveSet,    doc: 'change the PvE damage settings of the active profile (same as the Cube panel); works with no Cube open', args: '{ profile?: normal|fast (default: the active one), damageMode?: exp|fixed|monster|loot|scheduled, damageModel?: eco|fast, fixedDamageCap?: number, useStaminaPotion?: boolean, staminaPotionExpCap?: number, useHpPotion?: boolean, copyFromOther?: true, mob?: { nodeId, key, selected?: boolean, cap?: number, mode?: none|exp|loot|cap (own stop rule for this mob; none = follow the profile) }, node?: { nodeId, selected: boolean }, schedule?: { nodeId, add?: true, idx?: number, remove?: true, hour?, minute?, noTime?, mode?, fixedCap? } }' },
   } : {},
   async init(Core) {
   'use strict';
@@ -588,7 +591,7 @@ Core.module({
   const dsBackgroundOn = () => { try { return localStorage.getItem(BACKGROUND_KEY) === '1'; } catch { return false; } };
   const dsMayRun = () => onCubePage || dsBackgroundOn();            // the Cube page always may; any other page only with background on
   let dsStatusSig = '', dsStatusAt = 0;
-  const dsPills = (html) => Array.from(html.matchAll(/<span class="ds-pill ds-pill-(\w+)">([^<]*)<\/span>/g), (m) => [m[1], m[2].replace(/ 🔒.*$/, '')]);   // [[kind, text]]; the cooldown clock is dropped so the status does not change every loop
+  const dsPills = (html) => Array.from(html.matchAll(/<span class="ds-pill ds-pill-(\w+)"(?: data-until="(\d+)")?>([^<]*)<\/span>/g), (m) => { const p = [m[1], m[3].replace(/ 🔒.*$/, '')]; if (m[2]) p.push(Number(m[2])); return p; });   // [[kind, text, until?]]; the ticking clock text is dropped so the status does not change every loop, the cooldown END (until) stays: it only moves when the game's timer is re-read
   function dsNodeSummary() {
     const iid = currentInstanceId;
     try { return { pvp: dsPills(dsPvpPillsHtml(iid, dsIsFastMode(), pvpLoadFastRunState())), sa: dsPills(dsSaPillsHtml(iid)), pve: dsPills(dsPvePillsHtml()) }; }
@@ -1298,6 +1301,20 @@ Core.module({
       ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
     : `${m}:${String(s).padStart(2, '0')}`;
   }
+
+  function pvpCooldownUntil(nodeId) {                                  // the cooldown END (epoch ms, rounded to 10 s so a status carrying it is not rewritten on every scan), 0 = none / unreadable
+    const entry = pvpCooldownByNode[nodeId];
+    if (!entry || !entry.active || !entry.timeStr) return 0;
+    const parts = entry.timeStr.split(':').map(Number);
+    if (parts.some((x) => !Number.isFinite(x))) return 0;
+    let total;
+    if (parts.length === 3)      total = parts[0] * 3600 + parts[1] * 60 + parts[2];
+    else if (parts.length === 2) total = parts[0] * 60 + parts[1];
+    else return 0;
+    const end = entry.fetchedAt + total * 1000;
+    return end > Date.now() ? Math.round(end / 10000) * 10000 : 0;
+  }
+  const dsUntilAttr = (nodeId) => { const u = pvpCooldownUntil(nodeId); return u ? ` data-until="${u}"` : ''; };
 
   function pvpAnyCooldownActive() {
     return Object.values(pvpCooldownByNode).some(e => e && e.active);
@@ -3151,6 +3168,7 @@ Core.module({
       damageMode: 'monster',
       fixedDamageCap: 0,
       monsterCaps: {},
+      mobModes: {},                                  // per-mob override of damageMode: { [mobKey]: 'exp' | 'loot' | 'cap' } ('cap' = the mob's own number in monsterCaps); no entry = follow damageMode
       damageModel: mode === 'fast' ? 'fast' : 'eco', // 'eco' = stamina-safe, 'fast' = fewest hits
       useStaminaPotion: false,
       staminaPotionExpCap: mode === 'fast' ? 100 : 93.5,
@@ -3355,6 +3373,10 @@ Core.module({
       }
       return mobEntry?.expCap ?? null; // 'exp' — only reached via a breakpoint the operator explicitly set to this mode
     }
+    const own = profile.mobModes && profile.mobModes[normText(name)];                   // this mob has its own stop rule (outside Scheduled, whose rows decide)
+    if (own === 'exp')  return mobEntry?.expCap ?? null;
+    if (own === 'loot') return mobEntry?.lootCap ?? null;
+    if (own === 'cap')  { const v = profile.monsterCaps[normText(name)]; return typeof v === 'number' ? v : 0; }
     if (profile.damageMode === 'fixed') return profile.fixedDamageCap > 0 ? profile.fixedDamageCap : null;
     if (profile.damageMode === 'loot') {
       return mobEntry?.lootCap ?? null;
@@ -5378,7 +5400,7 @@ Core.module({
           if (stats.hasSelf)       return `<span class="ds-pill ds-pill-joined">N${nodeId} · joined</span>`;
           if (stats.onCooldown) {
             const cd = pvpGetLiveCooldownStr(nodeId);
-            return `<span class="ds-pill ds-pill-cd">N${nodeId} · cooldown${cd ? ` 🔒 ${cd}` : ''}</span>`;
+            return `<span class="ds-pill ds-pill-cd"${dsUntilAttr(nodeId)}>N${nodeId} · cooldown${cd ? ` 🔒 ${cd}` : ''}</span>`;
           }
           if (stats.hasOpen)       return `<span class="ds-pill ds-pill-avail">N${nodeId} · available</span>`;
           return `<span class="ds-pill ds-pill-mon">N${nodeId} · waiting</span>`;
@@ -5392,7 +5414,7 @@ Core.module({
         if (stats.hasSelf)    return `<span class="ds-pill ds-pill-joined">N${nodeId} · joined</span>`;
         if (stats.onCooldown) {
           const cd = pvpGetLiveCooldownStr(nodeId);
-          return `<span class="ds-pill ds-pill-cd">N${nodeId} · cooldown${cd ? ` 🔒 ${cd}` : ''}</span>`;
+          return `<span class="ds-pill ds-pill-cd"${dsUntilAttr(nodeId)}>N${nodeId} · cooldown${cd ? ` 🔒 ${cd}` : ''}</span>`;
         }
         if (stats.hasOpen)    return `<span class="ds-pill ds-pill-avail">N${nodeId} · available</span>`;
         return `<span class="ds-pill ds-pill-mon">N${nodeId} · no matches</span>`;
@@ -5407,7 +5429,7 @@ Core.module({
       else if (tStats.hasSelf)          tyrantPill = `<span class="ds-pill ds-pill-joined">N9 · Tyrant joined</span>`;
       else if (tStats.onCooldown) {
         const cd = pvpGetLiveCooldownStr(PVP_TYRANT_NODE_ID);
-        tyrantPill = `<span class="ds-pill ds-pill-cd">N9 · Tyrant cooldown${cd ? ` 🔒 ${cd}` : ''}</span>`;
+        tyrantPill = `<span class="ds-pill ds-pill-cd"${dsUntilAttr(PVP_TYRANT_NODE_ID)}>N9 · Tyrant cooldown${cd ? ` 🔒 ${cd}` : ''}</span>`;
       }
       else if (tStats.hasOpen)          tyrantPill = `<span class="ds-pill ds-pill-avail">N9 · Tyrant available</span>`;
       else                              tyrantPill = `<span class="ds-pill ds-pill-mon">N9 · Tyrant no matches</span>`;
@@ -5706,7 +5728,7 @@ Core.module({
         useStaminaPotion: !!p.useStaminaPotion, staminaPotionExpCap: Number(p.staminaPotionExpCap) || 0, useHpPotion: !!p.useHpPotion,
         nodes: PVE_TARGET_NODES.map((id) => {
           const has = Object.prototype.hasOwnProperty.call(p.selectedMobsByNode, id), sel = new Set(p.selectedMobsByNode[id] || []);
-          return { id, label: PVE_NODE_LABELS[id] || 'Node ' + id, mobs: pveGetNodeMobEntries(id).map(([key, name]) => ({ key, name, selected: has ? sel.has(key) : allIn, cap: Number(p.monsterCaps[key]) || 0 })),
+          return { id, label: PVE_NODE_LABELS[id] || 'Node ' + id, mobs: pveGetNodeMobEntries(id).map(([key, name]) => ({ key, name, selected: has ? sel.has(key) : allIn, cap: Number(p.monsterCaps[key]) || 0, mode: (p.mobModes && p.mobModes[key]) || '' })),
             schedule: p.nodeSchedules ? (p.nodeSchedules[id] || []).map((e) => ({ hour: Number(e.hour) || 0, minute: Number(e.minute) || 0, noTime: !!e.noTime, mode: e.mode || 'exp', fixedCap: Number(e.fixedCap) || 0 })) : null };   // timed caps: Normal profile only (null on Fast Run)
         }) };
     },
@@ -5748,6 +5770,10 @@ Core.module({
         if (!m) return;
         const key = normText(m.key);
         if (m.cap != null) p.monsterCaps[key] = Math.max(0, parseInt(m.cap, 10) || 0);
+        if (m.mode != null) {                                                           // this mob's own stop rule: '' = follow the profile's stop condition again
+          if (!p.mobModes) p.mobModes = {};
+          if (m.mode === 'exp' || m.mode === 'loot' || m.mode === 'cap') p.mobModes[key] = m.mode; else delete p.mobModes[key];
+        }
         if (m.selected != null) {
           const has = Object.prototype.hasOwnProperty.call(p.selectedMobsByNode, nodeId);
           const list = new Set(has ? p.selectedMobsByNode[nodeId] : p.damageMode === 'monster' ? [] : pveGetNodeMobEntries(nodeId).map(([k]) => k));
