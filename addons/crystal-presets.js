@@ -58,10 +58,25 @@
 
   const CRYSTALS_PATH = '/power_crystals.php';
   const CRYSTALS_URL = new URL(CRYSTALS_PATH, location.origin).href;
+  // The page has three quicksets (?build=pve | attack | defense): linking / unlinking in one never changes the other two, so every read and write names its build.
+  // On the page itself the build is the one that is open; elsewhere it is the one picked in the panel (PvE by default). A preset remembers its build.
+  const BUILD_IDS = ['pve', 'attack', 'defense'];
+  const BUILD_LABEL = { pve: 'PvE', attack: 'PvP attack', defense: 'PvP defense' };
+  const crystalsUrl = (b) => CRYSTALS_URL + '?build=' + (BUILD_IDS.includes(b) ? b : 'pve');
 
   function onCrystalsPage() {
     return !!document.querySelector('.equipment-grid');
   }
+  function pageBuild() {
+    const el = document.querySelector('input[name="crystal_build"]');
+    const v = (el && el.value) || new URLSearchParams(location.search).get('build');
+    return BUILD_IDS.includes(v) ? v : 'pve';
+  }
+  const buildPrefKey = () => 'pcBuild_' + Core.player.id();
+  function buildPref() { try { const v = localStorage.getItem(buildPrefKey()); return BUILD_IDS.includes(v) ? v : 'pve'; } catch (_) { return 'pve'; } }
+  function setBuildPref(b) { try { localStorage.setItem(buildPrefKey(), b); } catch (_) { /* ignore */ } }
+  const currentBuild = () => (onCrystalsPage() ? pageBuild() : buildPref());
+  const isPageBuild = (b) => onCrystalsPage() && b === pageBuild();
 
   let pcpPostBusy = false;      // guards an individual preset fetch
   let presetOpBusy = false;     // guards a whole capture/restore operation
@@ -71,7 +86,7 @@
   // has to come from a fetched-and-parsed copy of that page instead of the
   // live DOM. This holds the most recent one (kept fresh after every
   // equip/unequip POST); getContextDoc() populates/refreshes it lazily.
-  let pcpContextDoc = onCrystalsPage() ? document : null;
+  const pcpDocs = {};   // build -> parsed copy of that build's page (the live document is used for the build that is open)
 
     // Every crystal form now requires this hidden token.
   let pcpIntent = '';
@@ -202,7 +217,8 @@
     } catch (_) { /* ditto */ }
   }
 
-  function applyFreshHtml(html) {
+  function applyFreshHtml(html, build) {
+    const live = isPageBuild(build || pageBuild());                 // only the build that is open may touch the live page (and its data)
     const doc = new DOMParser().parseFromString(html, 'text/html');
     setIntent(readIntent(doc));   // must happen before replaceWith moves nodes out of doc
     const freshWrap = doc.querySelector('.page-wrap');
@@ -214,32 +230,33 @@
     // replaceWith() moves freshWrap out of `doc` and into the live
     // document, so after this branch runs, `doc` itself is used only for
     // syncCrystalData below — reads should go through `document` instead.)
-    if (onCrystalsPage()) {
+    if (live) {
       const liveWrap = document.querySelector('.page-wrap');
       if (liveWrap) liveWrap.replaceWith(freshWrap);
     }
 
-    syncCrystalData(doc);
+    if (live || !onCrystalsPage()) syncCrystalData(doc);
     return { ok: true, flash: freshWrap.querySelector('.flash'), doc };
   }
 
   // ---------- presets fetch helpers ----------
 
-  async function ensureIntent() {
+  async function ensureIntent(build) {
     if (pcpIntent) return pcpIntent;
-    setIntent(readIntent(await getContextDoc()));
+    setIntent(readIntent(await getContextDoc(false, build)));
     return pcpIntent;
   }
 
-  async function postAction(fields) {
+  async function postAction(fields, build) {
+    build = BUILD_IDS.includes(build) ? build : currentBuild();
     if (pcpPostBusy) return { ok: false, error: 'busy' };
     pcpPostBusy = true;
     try {
-      const intent = await ensureIntent();
+      const intent = await ensureIntent(build);
       if (!intent) return { ok: false, error: 'no crystal_intent token found on the page' };
 
-      const body = new URLSearchParams(Object.assign({ crystal_intent: intent }, fields));
-      const res = await fetch(CRYSTALS_URL, {
+      const body = new URLSearchParams(Object.assign({ crystal_intent: intent, crystal_build: build }, fields));
+      const res = await fetch(crystalsUrl(build), {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: body.toString(),
@@ -247,15 +264,15 @@
       });
       if (!res.ok) return { ok: false, error: 'HTTP ' + res.status };
       const html = await res.text();
-      const result = applyFreshHtml(html);
+      const result = applyFreshHtml(html, build);
       if (!result.ok) return { ok: false, error: 'bad response' };
-      pcpContextDoc = onCrystalsPage() ? document : result.doc;
+      pcpDocs[build] = isPageBuild(build) ? document : result.doc;
 
       // A rejected action still returns a full page, just with an error flash.
       if (result.flash && result.flash.classList.contains('err')) {
         return { ok: false, error: result.flash.textContent.trim() || 'rejected by server' };
       }
-      return { ok: true, flash: result.flash, doc: pcpContextDoc };
+      return { ok: true, flash: result.flash, doc: pcpDocs[build] };
     } catch (err) {
       return { ok: false, error: String(err) };
     } finally {
@@ -263,16 +280,18 @@
     }
   }
 
-  function equipCrystal(crystalId, equipmentInvId) {
+  // slot_id = the equipment's id, position_no = which of its four positions (1-4, powered ones are the first ones: the gear powers them from left to right)
+  function equipCrystal(crystalId, equipmentInvId, position, build) {
     return postAction({
       action: 'equip_crystal',
       crystal_id: String(crystalId),
-      equipment_inv_id: String(equipmentInvId)
-    });
+      slot_id: String(equipmentInvId),
+      position_no: String(position || 1)
+    }, build);
   }
 
-  function unequipCrystal(crystalId) {
-    return postAction({ action: 'unequip_crystal', crystal_id: String(crystalId) });
+  function unequipCrystal(crystalId, build) {
+    return postAction({ action: 'unequip_crystal', crystal_id: String(crystalId) }, build);
   }
 
   // ---------- reading the page ----------
@@ -282,7 +301,7 @@
   function findPanelByHeading(root, text) {
     return Array.from(root.querySelectorAll('.panel')).find((p) => {
       const h2 = p.querySelector('.panel-head h2');
-      return h2 && h2.textContent.trim() === text;
+      return h2 && h2.textContent.trim().toLowerCase().startsWith(text.toLowerCase());   // ("Equipment" is "Equipment slots" now)
     }) || null;
   }
 
@@ -290,16 +309,17 @@
   // the live document when on power_crystals.php, otherwise a fetched and
   // parsed copy of it (cached in pcpContextDoc, refreshed after every
   // equip/unequip action by postAction). Pass forceRefresh to re-fetch.
-  async function getContextDoc(forceRefresh = false) {
-    if (onCrystalsPage()) return document;
-    if (!pcpContextDoc || forceRefresh) {
-      const html = await Core.net.fetchText(CRYSTALS_URL, forceRefresh ? { force: true } : {});
+  async function getContextDoc(forceRefresh = false, build) {
+    build = BUILD_IDS.includes(build) ? build : currentBuild();
+    if (isPageBuild(build)) return document;
+    if (!pcpDocs[build] || forceRefresh) {
+      const html = await Core.net.fetchText(crystalsUrl(build), forceRefresh ? { force: true } : {});
       const doc = new DOMParser().parseFromString(html, 'text/html');
-      syncCrystalData(doc);
+      if (build === currentBuild()) syncCrystalData(doc);
       setIntent(readIntent(doc));
-      pcpContextDoc = doc;
+      pcpDocs[build] = doc;
     }
-    return pcpContextDoc;
+    return pcpDocs[build];
   }
 
   // crystal_id -> { name, image }, sourced from the Activated Crystals
@@ -332,8 +352,8 @@
     return catalog;
   }
 
-  // one entry per equipment card: icon key, slot capacity, currently
-  // linked crystal ids, and (if any slot is open) that equipment's id.
+  // one entry per equipment card: icon key, its four positions (powered = the gear powers it; the first ones), currently
+  // linked crystal ids, and (if any position is open) that equipment's id with the open positions.
   function scanEquipmentSnapshot(root) {
     root = root || document;
     const panel = findPanelByHeading(root, 'Equipment');
@@ -342,21 +362,27 @@
       const artImg = card.querySelector('.art-frame img');
       const key = artImg ? artImg.src : null;
       const slotBtns = Array.from(card.querySelectorAll('.slot-row .slot-btn'));
-      const crystalIds = [];
+      const crystalIds = [], openSlots = [];
       let emptyEquipmentInvId = null;
-      slotBtns.forEach((btn) => {
+      slotBtns.forEach((btn, i) => {
         const onclick = btn.getAttribute('onclick') || '';
         if (btn.classList.contains('filled')) {
           const m = /openConfirmUnequip\((\d+)\)/.exec(onclick);
           if (m) crystalIds.push(m[1]);
         } else {
-          const m = /openPickerModal\((\d+)\)/.exec(onclick);
-          if (m && emptyEquipmentInvId == null) emptyEquipmentInvId = m[1];
+          const m = /openPickerModal\((\d+)(?:\s*,\s*(\d+))?\)/.exec(onclick);
+          if (m) {
+            if (emptyEquipmentInvId == null) emptyEquipmentInvId = m[1];
+            openSlots.push({ pos: m[2] ? parseInt(m[2], 10) : i + 1, powered: !btn.classList.contains('standby') });
+          }
         }
       });
-      return { key, slotCount: slotBtns.length, crystalIds, equipmentInvId: emptyEquipmentInvId };
+      const poweredCount = slotBtns.filter((b) => !b.classList.contains('standby')).length;
+      return { key, slotCount: slotBtns.length, poweredCount: poweredCount || slotBtns.length, crystalIds, equipmentInvId: emptyEquipmentInvId, openSlots };
     }).filter((e) => e.key);
   }
+  // the open position a crystal should go to: a powered one first (the leftmost), else any open one
+  const pickOpenSlot = (eq) => (eq && eq.openSlots && (eq.openSlots.find((o) => o.powered) || eq.openSlots[0])) || null;
 
   // ---------- storage ----------
 
@@ -394,7 +420,7 @@
       notify('Nothing is currently linked — nothing to capture.', false);
       return;
     }
-    const preset = { id: makePresetId(), name: name.trim() || 'Untitled preset', items, updatedAt: Date.now() };
+    const preset = { id: makePresetId(), name: name.trim() || 'Untitled preset', build: currentBuild(), items, updatedAt: Date.now() };
     const list = loadPresets();
     list.push(preset);
     savePresets(list);
@@ -407,13 +433,14 @@
     if (!(opts && opts.silent) && !confirm('Restore preset "' + preset.name + '"? This re-equips crystals to match the saved layout.')) return;
 
     presetOpBusy = true; cancelRun = false; runPresetId = preset.id; syncRunButtons();
+    const build = BUILD_IDS.includes(preset.build) ? preset.build : 'pve';   // (presets saved before the quicksets existed are PvE)
 
     try {
       let currentSnap;
       try {
-        currentSnap = scanEquipmentSnapshot(await getContextDoc());
+        currentSnap = scanEquipmentSnapshot(await getContextDoc(false, build));
       } catch (err) {
-        say('Could not reach power_crystals.php to read current equipment.', false);
+        say('Could not reach power_crystals.php to read current equipment (' + BUILD_LABEL[build] + ').', false);
         return;
       }
       const currentLinks = {}; // crystalId -> key
@@ -447,7 +474,7 @@
 
       for (const crystalId of toUnequip) {
         if (cancelled()) return;
-        const r = await unequipCrystal(crystalId);
+        const r = await unequipCrystal(crystalId, build);
         if (!r.ok) { say('Stopped: failed to unequip crystal #' + crystalId + (r.error ? ' — ' + r.error : '.'), false); return; }
         done++;
         progress();
@@ -456,14 +483,14 @@
       for (const crystalId of toEquip) {
         if (cancelled()) return;
         const key = desiredLinks[crystalId];
-        const freshSnap = scanEquipmentSnapshot(await getContextDoc());
+        const freshSnap = scanEquipmentSnapshot(await getContextDoc(false, build));
         const target = freshSnap.find((e) => e.key === key);
-        const equipmentInvId = target ? target.equipmentInvId : null;
-        if (!equipmentInvId) {
+        const equipmentInvId = target ? target.equipmentInvId : null, slot = pickOpenSlot(target);
+        if (!equipmentInvId || !slot) {
           say('Skipped crystal #' + crystalId + ' — no open slot found.', false);
           continue;
         }
-        const r = await equipCrystal(crystalId, equipmentInvId);
+        const r = await equipCrystal(crystalId, equipmentInvId, slot.pos, build);
         if (!r.ok) { say('Stopped: failed to equip crystal #' + crystalId + (r.error ? ' — ' + r.error : '.'), false); return; }
         done++;
         progress();
@@ -554,7 +581,7 @@
       const defId = takeFrom(defensePool);
       if (defId) { ids.push(defId); usedTypes.add('defense'); }
 
-      while (ids.length < eq.slotCount) {
+      while (ids.length < (eq.poweredCount || eq.slotCount)) {
         const type = bestRemainingType(usedTypes);
         if (!type) break;
         const id = type === 'attack' ? takeFrom(attackPool) : type === 'defense' ? takeFrom(defensePool) : takeFrom(otherPool);
@@ -590,7 +617,7 @@
         return false;
       }
       const html = await res.text();
-      const { ok, flash } = applyFreshHtml(html);
+      const { ok, flash } = applyFreshHtml(html, pageBuild());
       if (!ok) {
         notify('Unexpected response from server.', false);
         return false;
@@ -885,6 +912,7 @@
       }
       .pcp-slot-btn:hover{ transform:scale(1.07); box-shadow:0 4px 10px rgba(0,0,0,.35); z-index:1; }
       .pcp-slot-btn.empty::before{ content:"+"; color:#8ea1d9; font-size:22px; font-weight:700; }
+      .pcp-slot-btn.standby{ opacity:.5; border-style:dashed; }
       .pcp-slot-btn.filled{ border-style:solid; border-color:rgba(110,168,255,.35); background:#0f1628; }
       .pcp-slot-btn.filled img{ width:100%; height:100%; object-fit:cover; display:block; }
       /* No ::after "×" here (unlike the page's native .slot-btn.filled) —
@@ -1013,16 +1041,14 @@
 
     wrap.innerHTML = '<div class="pcp-empty-state">Loading current equipment…</div>';
 
-    let ctxDoc;
+    const buildOf = (p) => (BUILD_IDS.includes(p.build) ? p.build : 'pve');
+    const snaps = {};                                                       // what is on the gear right now, per quickset that a preset belongs to
     try {
-      ctxDoc = await getContextDoc(forceRefresh);
+      for (const b of new Set(presets.map(buildOf))) snaps[b] = scanEquipmentSnapshot(await getContextDoc(forceRefresh, b));
     } catch (err) {
       wrap.innerHTML = '<div class="pcp-empty-state">Could not reach the Power Crystals page to read current equipment. Check your connection and try again.</div>';
       return;
     }
-
-    const catalog = scanCrystalCatalog(ctxDoc);
-    const currentSnap = scanEquipmentSnapshot(ctxDoc);
     wrap.innerHTML = '';
     presets.forEach((preset) => {
       const row = document.createElement('div');
@@ -1031,9 +1057,9 @@
 
       const info = document.createElement('div');
       const totalCrystals = preset.items.reduce((n, i) => n + i.crystalIds.length, 0);
-      const isEquipped = presetMatchesCurrent(preset, currentSnap);
+      const isEquipped = presetMatchesCurrent(preset, snaps[buildOf(preset)] || []);
       info.innerHTML = `<div class="pcp-row-name">${escapeHtmlLocal(preset.name)}${isEquipped ? ' <span class="pcp-equipped-badge">Equipped</span>' : ''}</div>
-        <div class="pcp-row-meta">${preset.items.length} equipment piece(s) · ${totalCrystals} crystal(s)</div>`;
+        <div class="pcp-row-meta">${BUILD_LABEL[buildOf(preset)]} · ${preset.items.length} equipment piece(s) · ${totalCrystals} crystal(s)</div>`;
 
       const icons = document.createElement('div');
       icons.className = 'pcp-row-icons';
@@ -1214,7 +1240,7 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         if (crystalId) {
-          btn.className = 'pcp-slot-btn filled';
+          btn.className = 'pcp-slot-btn filled' + (i >= (eq.poweredCount || eq.slotCount) ? ' standby' : '');
           const c = catalog[crystalId];
           const img = document.createElement('img');
           if (c && c.image) img.src = c.image;
@@ -1247,7 +1273,8 @@
           });
           btn.appendChild(removeBtn);
         } else {
-          btn.className = 'pcp-slot-btn empty';
+          btn.className = 'pcp-slot-btn empty' + (i >= (eq.poweredCount || eq.slotCount) ? ' standby' : '');
+          if (i >= (eq.poweredCount || eq.slotCount)) btn.title = 'Dormant: this gear does not power this position yet';
           btn.addEventListener('click', () => {
             openCrystalPicker(catalog, usedIds, (chosenId) => {
               setSlot(workingItems, eq.key, i, chosenId);
@@ -1306,7 +1333,7 @@
 
     let ctxDoc;
     try {
-      ctxDoc = await getContextDoc();
+      ctxDoc = await getContextDoc(false, BUILD_IDS.includes(working.build) ? working.build : 'pve');
     } catch (err) {
       document.getElementById('pcpEditorGrid').innerHTML =
         '<div class="empty-state">Could not reach the Power Crystals page to read current equipment. Check your connection and try again.</div>';
@@ -1371,6 +1398,9 @@
           <div id="pcpList"></div>
           <div class="pcp-confirm-actions" style="margin-top:16px;">
             <button type="button" class="pcp-btn pcp-btn-soft" id="pcpRefreshBtn" title="Re-fetch current equipment from the Power Crystals page">⟳ Refresh</button>
+            <select id="pcpBuildSel" class="pcp-btn pcp-btn-soft" title="Which quickset Capture and New Preset use. On the Power Crystals page it follows the quickset that is open.">
+              <option value="pve">PvE</option><option value="attack">PvP attack</option><option value="defense">PvP defense</option>
+            </select>
             <div style="flex:1 1 auto;"></div>
             <button type="button" class="pcp-btn pcp-btn-soft" id="pcpNewBlank">+ New Preset</button>
             <button type="button" class="pcp-btn pcp-btn-success" id="pcpCaptureBtn">Capture</button>
@@ -1456,8 +1486,13 @@
     document.getElementById('pcpNewBlank').addEventListener('click', () => {
       const name = prompt('Name this new preset:', 'Preset ' + (loadPresets().length + 1));
       if (name == null) return;
-      openEditor({ id: makePresetId(), name: name.trim() || 'Untitled preset', items: [], updatedAt: Date.now() });
+      openEditor({ id: makePresetId(), name: name.trim() || 'Untitled preset', build: currentBuild(), items: [], updatedAt: Date.now() });
     });
+
+    const buildSel = document.getElementById('pcpBuildSel');
+    const syncBuildSel = () => { buildSel.value = currentBuild(); buildSel.disabled = onCrystalsPage(); };
+    buildSel.addEventListener('change', () => { setBuildPref(buildSel.value); });
+    syncBuildSel(); document.addEventListener('pcp:show', syncBuildSel);
 
     document.getElementById('pcpCaptureBtn').addEventListener('click', captureCurrent);
   }
@@ -1468,7 +1503,7 @@
   Core.float.add({
     id: 'crystal-presets', title: 'Crystal Presets', icon: '💎', order: 10,
     render(el) { el.replaceChildren(pcpPanel); },
-    onShow() { renderPresetList(); },
+    onShow() { document.dispatchEvent(new Event('pcp:show')); renderPresetList(); },
     onHide() { if (pcpHome && pcpPanel) pcpHome.appendChild(pcpPanel); },
   });
 
