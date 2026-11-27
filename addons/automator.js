@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.13',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.17',
   // Offered to other addons through Core capabilities (guides/CAPABILITIES.md):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -733,6 +733,11 @@ const Roster = (() => {
     'zeus, sovereign of the storm throne': 'zeus, duelist of the storm throne',
     'hera, sovereign of the crown court': 'hera, duelist of the crown court',
     'athena, sovereign of the ivory war library': 'athena, duelist of the ivory war library',
+    // Gate 3 wave 8, the Generals: the game gave each one a phase 2 (until then the scan met these names as bosses of their own and listed them next to the first forms)
+    'general skarn the radiant bastion': 'skarn, the molten general',
+    'general vessir the sunfang duelist': 'vessir, the solar inferna empress',
+    'general hrazz the dawnflame oathkeeper': 'Hrazz The Dawnflame Seraph',
+    'drakzareth the tyrant lizard king': 'Drakzareth The Cataclysmic Half Dragon King',
   };
   Object.entries(P2).forEach(([p1, p2]) => { const parent = Roster.get(p1); if (parent) Roster.addPhase(parent, p2); });
 })();
@@ -1320,7 +1325,7 @@ const Kit = (() => {
 /* KIT-END */
 
 const BuildKit = (() => {
-  const CRYSTALS = '/power_crystals.php', teamUrl = (t) => '/pets.php?team=' + t;
+  const CBUILD = 'pve', CRYSTALS = '/power_crystals.php?build=' + CBUILD, teamUrl = (t) => '/pets.php?team=' + t;
   const GAP = 120;                                                   // ms between two writes: the game answers each with a full page
   const getText = async (url) => {
     const ac = typeof AbortController !== 'undefined' ? new AbortController() : null, timer = ac ? setTimeout(() => ac.abort(), 20000) : 0;
@@ -1335,7 +1340,7 @@ const BuildKit = (() => {
       return { ok: r.ok, status: r.status, text: await r.text() };
     } catch (e) { return { ok: false, status: 0, text: String((e && e.message) || e) }; } finally { if (timer) clearTimeout(timer); }
   };
-  const heading = (doc, text) => Array.from(doc.querySelectorAll('.panel')).find((p) => { const h2 = p.querySelector('.panel-head h2'); return h2 && h2.textContent.trim() === text; }) || null;
+  const heading = (doc, text) => Array.from(doc.querySelectorAll('.panel')).find((p) => { const h2 = p.querySelector('.panel-head h2'); return h2 && h2.textContent.trim().toLowerCase().startsWith(text.toLowerCase()); }) || null;   // (the panel is \"Equipment slots\" now)
 
   /* ---------------------------------------------- crystals ---------------------------------------------- */
   function readCrystals(doc) {
@@ -1353,21 +1358,22 @@ const BuildKit = (() => {
     if (ep) ep.querySelectorAll('.equipment-card').forEach((card) => {
       const img = card.querySelector('.art-frame img'), src = img ? (img.getAttribute('src') || '') : ''; if (!src) return;
       seen[src] = (seen[src] || 0) + 1;                              // two pieces with the same art: told apart by their order on the page
-      const key = seen[src] > 1 ? src + '#' + seen[src] : src, ids = []; let inv = null;
+      const key = seen[src] > 1 ? src + '#' + seen[src] : src, ids = [], open = []; let inv = null;
       const slots = Array.from(card.querySelectorAll('.slot-row .slot-btn'));
-      slots.forEach((btn) => {
+      slots.forEach((btn, i) => {                                    // four positions per piece; the gear powers them from left to right (the others are \"standby\")
         const oc = btn.getAttribute('onclick') || '';
         if (btn.classList.contains('filled')) { const u = /openConfirmUnequip\((\d+)\)/.exec(oc); if (u) ids.push(u[1]); }
-        else { const p = /openPickerModal\((\d+)\)/.exec(oc); if (p && inv == null) inv = p[1]; }
+        else { const p = /openPickerModal\((\d+)(?:\s*,\s*(\d+))?\)/.exec(oc); if (p) { if (inv == null) inv = p[1]; open.push({ pos: p[2] ? parseInt(p[2], 10) : i + 1, powered: !btn.classList.contains('standby') }); } }
       });
+      const powered = slots.filter((b) => !b.classList.contains('standby')).length || slots.length;
       const gnm = card.querySelector('.equipment-name, .item-name, .eq-name, .name, .title, h3, h4, strong'), glabel = String((img && (img.getAttribute('alt') || img.getAttribute('title'))) || (gnm && gnm.textContent) || '').trim().slice(0, 40);
-      cards.push({ key, label: /\.(webp|png|jpe?g|gif)$/i.test(glabel) ? '' : glabel, slotCount: slots.length, crystalIds: ids, equipmentInvId: inv });
+      cards.push({ key, label: /\.(webp|png|jpe?g|gif)$/i.test(glabel) ? '' : glabel, slotCount: powered, crystalIds: ids, equipmentInvId: inv, openSlots: open });   // slotCount: the positions the gear powers (a crystal on a dormant one does nothing)
     });
     return { intent: intentEl ? intentEl.value : '', catalog, cards };
   }
   const loadCrystals = async () => readCrystals(parseHtml(await getText(CRYSTALS)));
   async function crystalAct(st, fields) {
-    const r = await postUrl(CRYSTALS, Object.assign({ crystal_intent: st.intent }, fields));
+    const r = await postUrl(CRYSTALS, Object.assign({ crystal_intent: st.intent, crystal_build: CBUILD }, fields));
     if (!r.ok) return { ok: false, error: 'HTTP ' + (r.status || '?') };
     const doc = parseHtml(r.text); if (!doc.querySelector('.page-wrap')) return { ok: false, error: 'unexpected reply' };
     const flash = doc.querySelector('.page-wrap .flash');
@@ -1397,7 +1403,7 @@ const BuildKit = (() => {
     }
     for (const m of diff.equip) {
       tick();
-      const put = async () => { const c = st.cards.find((x) => x.key === m.key); if (!c || !c.equipmentInvId) return { ok: false, error: 'no open slot on ' + label(m.key) }; return crystalAct(st, { action: 'equip_crystal', crystal_id: String(m.id), equipment_inv_id: String(c.equipmentInvId) }); };
+      const put = async () => { const c = st.cards.find((x) => x.key === m.key); const op = c && c.equipmentInvId ? (c.openSlots || []).find((o) => o.powered) || (c.openSlots || [])[0] : null; if (!op) return { ok: false, error: 'no open slot on ' + label(m.key) }; return crystalAct(st, { action: 'equip_crystal', crystal_id: String(m.id), slot_id: String(c.equipmentInvId), position_no: String(op.pos) }); };
       let r = await put();
       if (!r.ok && !/no open slot/.test(r.error || '')) {              // maybe still linked to a piece that is not on: free it, once
         try { st = await loadCrystals(); } catch (_) { /* keep the old state */ }                  // a rejected write may have rotated the token
@@ -3064,24 +3070,47 @@ Object.assign(Loot, (() => {
     if (ok) setState(row, 'looted', 'claimed'); else if (row.state) { row.fails = (row.fails || 0) + 1; row.failAt = Date.now(); await verify(row); saveLed(); }   // a refused claim: the page tells why (already claimed / gone), else it is tried again next time
     return { ok, expDelta: Number(j && j.rewards && j.rewards.exp) || 0 };
   }
+  /* One round: plan the oldest corpses that cover the next level-up, claim them in order. Every corpse is checked on its own page right before it is claimed, so
+   * a corpse the scan listed as lootable can turn out already looted (claimed elsewhere), gone, or not ours. Those are dropped, and the plan loses their EXP.
+   * Returns { leveled, dropped, claimed, planned }: pass() re-plans while corpses were dropped and the level has not risen. */
+  async function passRound() {
+    const out = { leveled: false, dropped: 0, claimed: 0, planned: 0 };
+    const claimable = st.rows.filter((r) => r.needsLoot !== false && !blocked(r)); if (!claimable.length) return out;
+    const plan = await buildPlan(claimable); out.planned = plan.length; if (!plan.length) return out;
+    await syncMe(); const startLevel = Me.level();
+    for (const row of plan) {
+      if (!Tab.isMain()) break;
+      const res = await claim(row);
+      if (res.ok) {
+        out.claimed++;
+        log(`🎒 looted ${esc(row.name)}${row.isBoss ? ' 👑' : ''}${res.expDelta ? ` (+${fmtNum(res.expDelta)} EXP)` : ''}`, 'ok');
+        st.rows = st.rows.filter((x) => x.key !== row.key);
+        if (res.expDelta > 0) await syncMe();
+        if (Me.level() > startLevel) { log('✅ leveled up — stopping the loot pass', 'ok'); out.leveled = true; break; }
+      } else if (res.skipped) {
+        out.dropped++;
+        log(`🪦 ${esc(row.name)} is ${res.skipped === 'looted' ? 'already looted' : res.skipped === 'foreign' ? 'not yours (another guild\'s instance)' : 'gone'} — dropped from the graveyard`, 'info');
+      } else if (res.retry) { log(`⚠️ could not check ${esc(row.name)} (page did not load) — stopping the loot pass`, 'warn'); break; }
+      else log(`⚠️ loot claim failed for ${esc(row.name)}`, 'warn');
+      UI.dirty('loot'); await sleep(cfg.autoLoot.claimGapMs ?? 250);
+    }
+    return out;
+  }
+  const PASS_ROUNDS = 6;                                        // re-plans after dropped corpses, at most (each round claims or drops at least one corpse, so it always ends)
   async function pass() {                                      // true when the level rose
     if (st.looting || st.clearing) return false;
-    const claimable = st.rows.filter((r) => r.needsLoot !== false); if (!claimable.length) return false;
+    if (!st.rows.some((r) => r.needsLoot !== false)) return false;
     st.looting = true; UI.dirty('loot'); let leveled = false;
     try {
-      const plan = await buildPlan(claimable); if (!plan.length) return false;
-      await syncMe(); const startLevel = Me.level();
-      for (const row of plan) {
-        if (!Tab.isMain()) break;
-        const res = await claim(row);
-        if (res.ok) {
-          log(`🎒 looted ${esc(row.name)}${row.isBoss ? ' 👑' : ''}${res.expDelta ? ` (+${fmtNum(res.expDelta)} EXP)` : ''}`, 'ok');
-          st.rows = st.rows.filter((x) => x.key !== row.key);
-          if (res.expDelta > 0) await syncMe();
-          if (Me.level() > startLevel) { log('✅ leveled up — stopping the loot pass', 'ok'); leveled = true; break; }
-        } else if (res.skipped) log(`🪦 ${esc(row.name)} is ${res.skipped === 'looted' ? 'already looted' : res.skipped === 'foreign' ? 'not yours (another guild\'s instance)' : 'gone'} — dropped from the graveyard`, 'info');
-        else log(`⚠️ loot claim failed for ${esc(row.name)}`, 'warn');
-        UI.dirty('loot'); await sleep(cfg.autoLoot.claimGapMs ?? 250);
+      for (let round = 1; round <= PASS_ROUNDS && Tab.isMain(); round++) {
+        const r = await passRound();
+        if (r.leveled) { leveled = true; break; }
+        if (!r.dropped) break;                                 // nothing was stale: a short pass is a real shortfall, not a bad plan
+        if (round === PASS_ROUNDS) break;
+        log(`🪦 ${r.dropped} corpse${r.dropped === 1 ? ' was' : 's were'} already gone — looking again for the level-up (round ${round + 1})`, 'info');
+        await sleep(cfg.autoLoot.claimGapMs ?? 250);
+        // the rows left are the ones the game may also have changed: take a fresh look before planning again
+        st.looting = false; try { await scan(); } finally { st.looting = true; }
       }
     } finally { st.looting = false; UI.dirty('loot'); }
     return leveled;
@@ -5251,7 +5280,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 /* the editor of an open boss */
 .ma-big{display:flex;align-items:center;gap:10px;margin-bottom:7px}.ma-big .ma-in{font:800 17px Arial,sans-serif;padding:7px 10px}.ma-big small{color:#7c88ad;font-size:11px;line-height:1.35}
 .ma-ed{grid-column:1/-1;margin:1px 0 3px;padding:9px 11px 10px;background:#16213f;border:1px solid rgba(110,168,255,.34);border-radius:16px}.ma-ed .ma-in,.ma-bulk .ma-in{background:#101a33}
-.ma-pms{margin-top:4px}.ma-pm{display:flex;align-items:center;gap:10px;padding:7px 2px;border-top:1px solid rgba(255,255,255,.06)}.ma-pm-n{flex:1;min-width:0;font-size:12px;color:#d6e0ff;overflow-wrap:anywhere}.ma-pm .ma-num{width:104px;flex:0 0 auto}.ma-pm .ma-num .ma-in{width:100%;height:30px;padding:0 10px;font-size:12px;border-radius:9px}
+.ma-pm-h{cursor:pointer}.ma-pm-s{color:#9fb0e0;font-size:11px;white-space:nowrap}.ma-pm-c{font-style:normal;color:#8896c8;width:10px;text-align:center}.ma-pm-ed{padding:4px 2px 10px 6px;border-top:1px dashed rgba(255,255,255,.07)}.ma-pmw.open{background:rgba(255,255,255,.025);border-radius:10px}.ma-pms{margin-top:4px}.ma-pm{display:flex;align-items:center;gap:10px;padding:7px 2px;border-top:1px solid rgba(255,255,255,.06)}.ma-pm-n{flex:1;min-width:0;font-size:12px;color:#d6e0ff;overflow-wrap:anywhere}.ma-pm .ma-num{width:104px;flex:0 0 auto}.ma-pm .ma-num .ma-in{width:100%;height:30px;padding:0 10px;font-size:12px;border-radius:9px}
 .ma-card.cube{background:linear-gradient(180deg,#152040,#111a33);border-color:rgba(110,168,255,.16);box-shadow:0 6px 16px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.04);padding:11px 13px;margin-bottom:9px}.ma-card.cube.off{background:#0f1628;box-shadow:none}.ma-card.cube .ma-ico{width:32px;height:32px;font-size:16px;background:#1d2b55;border-color:rgba(110,168,255,.22)}.ma-card.cube .ma-card-b{margin-top:10px;padding-top:10px}.ma-card.cube .ma-sr-o.tm{margin:0}.ma-card.cube .ma-seg{flex:0 0 auto;width:auto}
 /* 1.15 Tasks: grouped rows. Every control has a fixed size, so nothing stretches. */
 .ma-tg{background:#11192d;border:1px solid rgba(255,255,255,.06);border-radius:14px;margin:0 0 7px;overflow:hidden}
@@ -5269,12 +5298,12 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 /* the Cube card: two panels on one five-row grid, so their rows line up */
 .ma-cv2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:start}
 @media (max-width:480px){.ma-cv2{grid-template-columns:minmax(0,1fr)}}
-.ma-cp{box-sizing:border-box;min-width:0;background:linear-gradient(180deg,#1a2442,#141d38);border:1px solid rgba(120,160,255,.15);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 2px 6px rgba(0,0,0,.28);border-radius:12px;padding:6px 9px;display:grid;grid-template-rows:18px 14px 16px 16px 14px;row-gap:3px;align-items:center}
+.ma-cp{box-sizing:border-box;min-width:0;background:linear-gradient(180deg,#1a2442,#141d38);border:1px solid rgba(120,160,255,.15);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 2px 6px rgba(0,0,0,.28);border-radius:12px;padding:6px 9px;display:grid;grid-template-rows:18px 14px 16px auto 14px;row-gap:3px;align-items:center}
 .ma-cph{display:flex;justify-content:space-between;align-items:center;gap:8px;min-width:0;font:11px Arial,sans-serif;color:#8b97bd;white-space:nowrap}.ma-cph b{font:700 12px Arial,sans-serif;color:#e8edff}
 .ma-cph>span{display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden}
 .ma-cpl{margin:0;font:11px/1.2 Arial,sans-serif;color:#8b97bd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ma-cdot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--cu-done);flex:0 0 auto}
-.ma-cpills{display:flex;flex-wrap:nowrap;gap:5px;overflow:hidden}.ma-cpills .ma-pill{flex:0 0 auto;font-size:8.5px;font-weight:700;padding:1px 6px}.ma-cpills .ma-pill.blue{color:var(--cu-live-t);border-color:rgba(114,166,242,.28);background:rgba(114,166,242,.09)}.ma-cpills .ma-pill.warn{color:var(--cu-late-t);border-color:rgba(213,183,109,.28);background:rgba(213,183,109,.09)}.ma-cpills .ma-pill.ok{color:var(--cu-done-t);border-color:rgba(98,182,169,.3);background:rgba(98,182,169,.1)}.ma-cpills .ma-pill.cap{color:#8b97bd;border-color:rgba(255,255,255,.1)}
+.ma-cpills{display:flex;flex-wrap:wrap;gap:3px 5px;min-width:0}.ma-cpills .ma-pill{flex:0 0 auto;font-size:8.5px;font-weight:700;padding:1px 6px}.ma-cpills .ma-pill.blue{color:var(--cu-live-t);border-color:rgba(114,166,242,.28);background:rgba(114,166,242,.09)}.ma-cpills .ma-pill.warn{color:var(--cu-late-t);border-color:rgba(213,183,109,.28);background:rgba(213,183,109,.09)}.ma-cpills .ma-pill.ok{color:var(--cu-done-t);border-color:rgba(98,182,169,.3);background:rgba(98,182,169,.1)}.ma-cpills .ma-pill.cap{color:#8b97bd;border-color:rgba(255,255,255,.1)}
 .ma-sb{display:flex;gap:3px;min-width:0}.ma-sb i{display:block;flex:1;height:6px;border-radius:2px;background:#2b3760;box-shadow:inset 0 1px 1px rgba(0,0,0,.35)}.ma-sb i.f,.ma-sb i.m,.ma-sb i.n,.ma-sb i.o{box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 0 0 1px rgba(0,0,0,.12)}.ma-sb.big i{height:6px}.ma-sb.mt{gap:2px}
 .ma-sb.sa4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}.ma-sb.sa4 i{flex:none;height:7px}.ma-sb.ga{gap:6px}.ma-sb .g{display:flex;gap:2px;min-width:0}.ma-sb .g i{flex:1}
 .ma-sb i.f{background:var(--cu-done)}.ma-sb i.m{background:var(--cu-miss)}.ma-sb i.n{background:var(--cu-live)}.ma-sb i.o{background:var(--cu-late)}
@@ -5310,7 +5339,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 .ma-cinfo{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:3px 3px 5px}.ma-cinfo>b{flex:0 0 32px;font:800 10.5px Arial,sans-serif;letter-spacing:.04em;text-transform:uppercase;color:#7c88ad}
 .ma-ed-f{display:flex;gap:10px;margin:6px 0 8px}.ma-ed-f>.ma-opt{flex:1 1 0;gap:4px}.ma-ed-f .ma-opt-l{font-size:11px;font-weight:600;letter-spacing:0;text-transform:none;color:#c3cdef}.ma-ed-f .ma-in{height:30px;font-size:12px}
 .ma-ed-n{margin:-2px 1px 8px;min-height:15px;color:#7c88ad}.ma-pvg{grid-column:1/-1;padding:8px 10px 3px;background:#0d1322;border:1px solid rgba(255,255,255,.06);border-radius:14px}.ma-pvg-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:6px}.ma-pvg-h b{font:800 11px Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#cfd8f7}.ma-pvg-h small{font-size:10.5px;color:#7c88ad}.ma-pvg .ma-ed-f{margin:0 0 8px}.ma-pvg .ma-ed-n{margin:-3px 1px 8px}.ma-ed-c{display:flex;justify-content:space-between;gap:8px;padding:2px 2px 2px;color:#7c88ad;font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
-.ma-ed .ma-pm{padding:4px 2px;gap:9px}.ma-ed .ma-pm:first-child{border-top:0}.ma-ed .ma-pm .ma-num .ma-in{height:27px;font-size:12px}
+.ma-pm>.ma-in{flex:0 1 150px;min-width:0;height:27px;font-size:11.5px}.ma-ed .ma-pm{padding:4px 2px;gap:9px}.ma-ed .ma-pm:first-child{border-top:0}.ma-ed .ma-pm .ma-num .ma-in{height:27px;font-size:12px}
 .ma-ed-h{display:flex;align-items:center;gap:8px;margin-bottom:4px}.ma-ed-t{flex:1;min-width:0;display:flex;align-items:center;gap:4px 8px;flex-wrap:wrap}.ma-ed-t b{font:800 13px Arial,sans-serif;color:#fff;overflow-wrap:anywhere}
 .ma-ed-t small{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:#7c88ad;font-size:10.5px}
 .ma-in.off,.ma-in:disabled{opacity:.45;cursor:not-allowed}   /* Auto is choosing: plain greyed-out disabled, same look as any disabled control */
@@ -5684,12 +5713,16 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   }
   const ffaLink = () => h('button', { type: 'button', class: 'ma-ffa', 'data-ffa': '1', title: 'Show the FFA schedule', onmouseenter: (e) => openFfa(e.currentTarget, false), onmouseleave: () => { setTimeout(() => { if (!ffaPin && ffaPop && !ffaPop.matches(':hover')) closeFfa(); }, 180); },
     onclick: (e) => { stop(e); if (ffaPop && ffaPin) closeFfa(); else { closeFfa(); openFfa(e.currentTarget, true); } } }, 'FFA');
-  const cpill = ([k, t]) => h('span', { class: 'ma-pill' + (CUBE_PILL[k] ? ' ' + CUBE_PILL[k] : ''), title: String(t) }, String(t).replace(' · ', ' '));
+  /* a Cube Suite node pill: [kind, text, until?]. until = when the cooldown ends (Cube Suite 3.7.0+): shown as the time left, counted from the clock on every redraw */
+  const cpill = ([k, t, until]) => {
+    const left = until > Date.now() ? fmtDur(until - Date.now()) : '', base = String(t).replace(' · ', ' ');
+    return h('span', { class: 'ma-pill' + (CUBE_PILL[k] ? ' ' + CUBE_PILL[k] : ''), title: String(t) + (left ? ' · ' + left + ' left' : k === 'cd' ? ' · timer not reported (reload so Cube Suite 3.7.0+ loads)' : '') }, left ? base + ' · ' + left : base);
+  };
   function cubePanels(c, v) {
     const pv = v.pvp, nowM = serverMinutes(), pills = ((c.nodes || {}).pvp || []);
     const ffaTxt = pv.ffa ? 'FFA open · cap ' + pv.cap : nowM != null && nowM < CUBE_FFA_MIN ? 'FFA 4:00 PM · in ' + fmtDur((CUBE_FFA_MIN - nowM) * 60000) : 'FFA 4:00 PM';
     const pvp = h('div', { class: 'ma-cp' }, h('div', { class: 'ma-cph' }, h('b', {}, 'PvP'), h('span', {}, ffaTxt)), pvpStrip(pv, true),
-      h('p', { class: 'ma-cpl' }, pv.joined + ' of ' + pv.cap + ' joined'), h('div', { class: 'ma-cpills' }, pills.slice(0, 2).map(cpill), pills.length > 2 ? h('span', { class: 'ma-pill', title: pills.slice(2).map(([, t]) => t).join('\n') }, '+' + (pills.length - 2)) : null), h('p', { class: 'ma-cpl' }, pv.ffa ? 'Cap stays ' + pv.cap + ' until the next Cube.' : 'Next: FFA 4:00 PM, cap rises to 40.'));
+      h('p', { class: 'ma-cpl' }, pv.joined + ' of ' + pv.cap + ' joined'), h('div', { class: 'ma-cpills' }, pills.map(cpill)), h('p', { class: 'ma-cpl' }, pv.ffa ? 'Cap stays ' + pv.cap + ' until the next Cube.' : 'Next: FFA 4:00 PM, cap rises to 40.'));
     const nx = saNext(v), t = saTally(v), unread = v.sa.every((n) => !n.read && !n.locked);
     const rows = v.sa.map((n) => { const f = n.matches.filter((m) => m.state === 'fought').length, ms = n.matches.filter((m) => m.state === 'missed').length;
       return h('div', { class: 'ma-cnr' }, h('b', {}, 'N' + n.node),
@@ -5918,15 +5951,16 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     const src = iconUrl(LootData.icon(name)), fb = () => h('span', { class: 'ma-ti-fb', style: { background: hueOf(String(name).toLowerCase()) } }, initials(name));
     return src ? imgTag(src, '', fb) : fb();
   }
-  function damageBlock(low) {
-    const base = baseCap(low), info = LootData.src(low);
+  function damageBlock(low, io) {                                    // io = { get, set } for something that is not a roster boss (a cube mob); a boss uses its own cap override
+    const cur = () => (io ? io.get() : baseCap(low)), put = (v) => { if (io) io.set(v); else ovr(low).cap = v; }, who = io ? 'monster' : 'boss';
+    const base = cur(), info = LootData.src(low);
     const exp = info && info.expCapDmg > 0 ? info.expCapDmg : 0;
     const rungs = LootData.tiers(low).map((t) => ({ req: t.req, items: t.items, ph: t.ph, exp: t.req === exp })), later = LootData.tiers(low, true), own = LootData.ownPhase(low);
     if (exp && !rungs.some((r) => r.exp)) { rungs.push({ req: exp, items: [], exp: true }); rungs.sort((a, b) => a.req - b.req); }
     const pctTxt = info && info.expCapPct != null ? ` (${info.expCapPct}%)` : '';
-    const setCap = (v) => (e) => { stop(e); ovr(low).cap = v; saveCfg(); draw(); };
-    const reached = rungs.filter((r) => r.req <= base).length, rl = Relics.info(low);
-    const head = h('div', { class: 'ma-capbar' }, num(() => baseCap(low), (n) => { ovr(low).cap = n; draw(); }, { fmt: fmtNum, w: 84 }),
+    const setCap = (v) => (e) => { stop(e); put(v); saveCfg(); draw(); };
+    const reached = rungs.filter((r) => r.req <= base).length, rl = io ? null : Relics.info(low);
+    const head = h('div', { class: 'ma-capbar' }, num(() => cur(), (n) => { put(n); draw(); }, { fmt: fmtNum, w: 84 }),
       h('div', { class: 'ma-capmeta' },
         info && info.levelReq ? pill(lvTxt(info.levelReq)) : null,
         rl && rl.have != null ? h('span', { title: `${rl.relic}: ${rl.have}/10 (each relic adds 5% damage, 10 = full)` }, pill(`✨ ${rl.have}/10 · ${rl.pct}% dmg`, rl.short ? 'warn' : 'ok')) : null,
@@ -5935,8 +5969,8 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
         exp && base > 0 ? h('small', {}, base >= exp ? '★ EXP cap reached' : '★ EXP cap needs +' + short(exp - base)) : null,
         h('small', {}, '0 = skip')));
     if (!rungs.length) {
-      return [head, chips([[1e8, '100M'], [5e8, '500M'], [1e9, '1B'], [2e9, '2B'], [3e9, '3B'], [5e9, '5B']], base, (v) => { ovr(low).cap = v; }),
-        h('div', { class: 'ma-what' }, base <= 0 ? 'Cap 0: this boss is skipped.' : !info ? (LootScan.available ? 'No loot data yet. Press Scan bosses at the top to read it.' : 'No loot data for this boss yet.') : '')];
+      return [head, chips([[1e8, '100M'], [5e8, '500M'], [1e9, '1B'], [2e9, '2B'], [3e9, '3B'], [5e9, '5B']], base, (v) => { put(v); }),
+        h('div', { class: 'ma-what' }, base <= 0 ? `Cap 0: this ${who} is skipped.` : !info ? (io ? 'No loot ladder for this monster yet: it fills in after its loot is read (a corpse looted, or Scan bosses). The number and chips work now.' : LootScan.available ? 'No loot data yet. Press Scan bosses at the top to read it.' : 'No loot data for this boss yet.') : '')];
     }
     const topReq = rungs[rungs.length - 1].req;
     const at = new Map();                                              // item -> every level that drops it (for the hover text)
@@ -5956,7 +5990,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
         h('span', { class: 'ma-rg-n' }), h('div', { class: 'ma-rg-b' }, h('span', { class: 'ma-rg-v' }, h('b', {}, short(r.req)), h('span', {}, '🔒'))),
         h('div', { class: 'ma-rg-i' }, r.items.slice(0, 12).map((nm) => h('span', { class: 'ma-it', title: nm }, h('span', { class: 'ma-ti' }, lootIcon(nm)), h('em', {}, nm))))))) ] : [];
     return [head, h('div', { class: 'ma-rgs' }, rows), ...lockRows, own > 1 ? h('div', { class: 'ma-what' }, 'This phase\'s cap counts only damage dealt in this phase (earlier phases are not counted).') : null,
-      base <= 0 ? h('div', { class: 'ma-what' }, 'Cap 0: this boss is skipped.') : base > topReq ? h('div', { class: 'ma-what' }, `Above the top level (${short(topReq)}): the extra damage adds nothing.`) : null];
+      base <= 0 ? h('div', { class: 'ma-what' }, `Cap 0: this ${who} is skipped.`) : base > topReq ? h('div', { class: 'ma-what' }, `Above the top level (${short(topReq)}): the extra damage adds nothing.`) : null];
   }
   function placeOf(m) {
     if (m.kind === 'wave') { const l = bossLoc(m.low); return l ? `Gate ${l.gate} · Wave ${l.wave}` : ''; }
@@ -6158,6 +6192,8 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   const cubeNodeCount = () => cubeRoomNames().length;
   /* ---- PvE damage settings (Cube Suite's PvE profile for the current mode: cube.pve.get / cube.pve.set): damage mode, fixed cap, and per mob: ticked + cap ---- */
   const PVE_MODES = [['exp', 'EXP cap'], ['fixed', 'Fixed cap (all mobs)'], ['monster', 'Per-mob caps'], ['loot', 'Full loot unlock']];   // + ['scheduled', ...] on the Normal profile: same names as Cube Suite's panel
+  const PVE_RULES = [['exp', 'EXP cap'], ['loot', 'Loot unlock'], ['cap', 'Damage number']];   // a mob's OWN stop rule (Cube Suite 3.7.0+): overrides the stop condition for that mob only
+  const PVE_QUICK = [[1e8, '100M'], [5e8, '500M'], [1e9, '1B'], [2e9, '2B'], [5e9, '5B']];
   const PVE_MODE_HINT = { exp: 'Stops at each mob\'s server EXP cap. No setup needed.', fixed: 'One damage cap for all mobs.', monster: 'Per-mob caps below. 0 = skip that mob.', loot: 'Stops once you\'ve hit the DMG req for the rarest drop on each mob.', scheduled: 'Different caps at different times of day. Tap a room below to set its times.' };
   const cubePveSet = (o) => {
     if (!Core.has('cube.pve.set')) { log('⚠️ Cube Suite is too old for PvE settings: reload so 3.6.1+ loads', 'warn'); return Promise.resolve(); }
@@ -6209,7 +6245,8 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   /* ONE fold for everything that is profile-wide (all rooms): stop condition, damage model, potions, copy from the other profile. Closed by default: its summary says what is set. */
   function cubePveSettings(d) {
     const fast = d.profile === 'fast', other = fast ? 'Normal' : 'Fast Run';
-    const head = ['⚙ PvE settings', h('small', {}, (fast ? 'Fast Run' : 'Normal') + ' · ' + (pveCapWord(d) || d.damageMode) + ' · ' + (fast ? 'fewest hits' : 'eco'))];   // the damage model follows the mode: Normal = eco, Fast Run = fast (no setting of its own)
+    const own = (d.nodes || []).reduce((n, nd) => n + (nd.mobs || []).filter((m) => m.mode).length, 0);       // mobs with their own stop rule
+    const head = ['⚙ PvE settings', h('small', {}, (fast ? 'Fast Run' : 'Normal') + ' · ' + (pveCapWord(d) || d.damageMode) + (own ? ' · ' + own + ' own' : '') + ' · ' + (fast ? 'fewest hits' : 'eco'))];   // the damage model follows the mode: Normal = eco, Fast Run = fast (no setting of its own)
     return fold('cube:pvecfg', false, head, () => [
       d.noProfile ? h('div', { class: 'ma-note' }, `Editing ${fast ? 'Fast Run' : 'Normal'} settings (the mode that is active now). Switching to the other one from here needs the updated Cube Suite (cube-suite-profile-patch.py).`)
         : opt('Settings for', seg([['normal', 'Normal'], ['fast', 'Fast Run']], d.profile, (v) => { ui.cubeProf = v; saveUi(); }), 'Only picks which settings you edit here. It does not change the mode.', 'row'),
@@ -6217,7 +6254,8 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
         opt('Stop condition', dropdown(PVE_MODES.concat(fast ? [] : [['scheduled', 'Scheduled (per-node, time-based)']]), d.damageMode, (v) => { cubePveSet({ damageMode: v }); }))),
       h('div', { class: 'ma-note ma-ed-n' }, PVE_MODE_HINT[d.damageMode] || ''),
       d.damageMode === 'fixed' ? h('div', { class: 'ma-ed-f' }, opt('Fixed cap', num(() => d.fixedDamageCap, (n) => { cubePveSet({ fixedDamageCap: n }); }, { min: 0, fmt: pveFmt, parse: parseCap }), '0 = no limit')) : null,
-      h('div', { class: 'ma-note' }, 'Normal and Fast Run keep separate PvE profiles (settings, mob picks, caps).'),
+      d.damageMode === 'scheduled' ? null : h('div', { class: 'ma-ed-f' }, opt('Damage for every mob', chips(PVE_QUICK, d.damageMode === 'fixed' ? d.fixedDamageCap : -1, (v) => { cubePveSet({ damageMode: 'fixed', fixedDamageCap: v }); }), 'One tap: Fixed cap at this damage. Any mob can still have its own rule (tap a room below).', 'wide')),
+      h('div', { class: 'ma-note' }, 'Normal and Fast Run keep separate PvE profiles (settings, mob picks, caps, own rules).'),
       h('div', { class: 'ma-actions ma-block' }, btn('Copy from ' + other, 'soft', () => { if (confirm(`Copy all PvE settings (mob caps and picks) from ${other} into the current profile? This overwrites it. The stop condition stays.`)) cubePveSet({ copyFromOther: true }); }))
     ], { sub: true });
   }
@@ -6227,14 +6265,41 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     const head = (sub) => h('div', { class: 'ma-ed-h' }, h('div', { class: 'ma-ed-t' }, h('b', {}, label), h('small', {}, sub)), h('button', { type: 'button', class: 'ma-link', title: 'Close', onclick: close }, '✕'));
     const d = cubePveGet();
     if (!d) return h('div', { class: 'ma-ed' }, head('monsters'), note('Needs Cube Suite 3.6.0+ (reload so the new version loads).'));
-    const node = (d.nodes || []).find((n) => n.label === label), mobs = node ? node.mobs : [], monster = d.damageMode === 'monster';
+    const node = (d.nodes || []).find((n) => n.label === label), mobs = node ? node.mobs : [], monster = d.damageMode === 'monster', sched = d.damageMode === 'scheduled';
+    const dflt = { monster: 'damage number', exp: 'EXP cap', loot: 'loot unlock', fixed: 'fixed ' + (d.fixedDamageCap > 0 ? short(d.fixedDamageCap) : 'no limit') }[d.damageMode] || '';
+    // every mob has its own stop rule: follow the stop condition (default), or EXP cap / loot unlock / its own damage number. A damage number needs no mode switch.
+    const ruleOf = (m) => m.mode || (monster ? 'cap' : '');
+    const hasRules = mobs.every((m) => m.mode !== undefined);                      // an older Cube Suite (before 3.7.0) does not know own rules: only its per-mob number in Per-mob mode
+    const RULES = [['', 'Default'], ['cap', 'Number'], ['exp', 'EXP cap'], ['loot', 'Loot unlock']];
+    const setRule = (m, v) => {
+      if (v === 'cap' && !(m.cap > 0)) cubePveSet({ mob: { nodeId: node.id, key: m.key, mode: 'cap', cap: d.fixedDamageCap > 0 ? d.fixedDamageCap : 1e9 } });   // 0 would skip the mob: start from the fixed cap, else 1B
+      else cubePveSet({ mob: { nodeId: node.id, key: m.key, mode: v } });
+    };
+    // what a mob's row says: its own number / rule, else what the stop condition gives it
+    const sum = (m) => { const r = ruleOf(m); return r === 'cap' ? (m.cap > 0 ? 'cap ' + short(m.cap) : 'skipped') : r === 'exp' ? 'EXP cap' : r === 'loot' ? 'loot unlock' : dflt; };
+    // a cube mob is edited like a boss: the same damage editor (number, quick chips, the loot ladder once its loot is known), writing the number into Cube Suite
+    const io = (m) => ({ get: () => m.cap || 0, set: (n) => { cubePveSet({ mob: hasRules ? { nodeId: node.id, key: m.key, mode: 'cap', cap: n } : { nodeId: node.id, key: m.key, cap: n } }); } });
+    const body = (m) => {
+      const r = ruleOf(m);
+      return h('div', { class: 'ma-pm-ed' },
+        hasRules ? h('div', { style: { margin: '0 0 6px' } }, seg(RULES, r, (v) => setRule(m, v), { full: true })) : null,
+        !hasRules && !monster ? note('Needs Cube Suite 3.7.0+ to give one mob its own number outside Per-mob mode (reload so the new version loads).') : null,
+        r === 'cap' ? damageBlock(String(m.name).trim().toLowerCase(), io(m))
+          : note(r === 'exp' ? 'Stops at this mob\'s server EXP cap, whatever it is on each Cube.' : r === 'loot' ? 'Stops once the DMG req for this mob\'s rarest drop is reached.' : 'Follows the stop condition (' + dflt + '). Pick Number to set its own damage.'));
+    };
+    const row = (m) => {
+      const k = node.id + ':' + m.key, open = ui.cubeMob === k;
+      return h('div', { class: 'ma-pmw' + (open ? ' open' : '') },
+        h('div', { class: 'ma-pm ma-pm-h', onclick: () => { ui.cubeMob = open ? '' : k; saveUi(); draw(); } },
+          sw(() => !!m.selected, (v) => { cubePveSet({ mob: { nodeId: node.id, key: m.key, selected: v } }); }, { sm: true, redraw: false }),
+          h('span', { class: 'ma-pm-n' }, m.name),
+          sched ? null : h('small', { class: 'ma-pm-s' }, sum(m)), h('i', { class: 'ma-pm-c' }, open ? '▾' : '▸')),
+        open && !sched ? body(m) : null);
+    };
     return h('div', { class: 'ma-ed' }, head('this room only'),
       d.damageMode === 'scheduled' && node ? cubePveSchedule(node) : null,
-      h('div', { class: 'ma-ed-c' }, h('span', {}, 'Attack these ' + mobs.length + ' monster' + (mobs.length === 1 ? '' : 's')), h('span', {}, pveCapWord(d))),
-      mobs.length ? h('div', { class: 'ma-pms' }, mobs.map((m) => h('div', { class: 'ma-pm' },
-        sw(() => !!m.selected, (v) => { cubePveSet({ mob: { nodeId: node.id, key: m.key, selected: v } }); }, { sm: true, redraw: false }),
-        h('span', { class: 'ma-pm-n' }, m.name),
-        monster ? num(() => m.cap, (n) => { cubePveSet({ mob: { nodeId: node.id, key: m.key, cap: n } }); }, { min: 0, fmt: pveFmt, parse: parseCap }) : null)))
+      h('div', { class: 'ma-ed-c' }, h('span', {}, 'Attack these ' + mobs.length + ' monster' + (mobs.length === 1 ? '' : 's')), h('span', {}, sched ? pveCapWord(d) : 'tap a monster to set its damage')),
+      mobs.length ? h('div', { class: 'ma-pms' }, mobs.map(row))
         : h('div', { class: 'ma-empty' }, 'No monsters known on this room yet: the Cube scan lists them as soon as it has seen it.'));
   }
   const CUBE_WORD = { cleared: 'cleared', joined: 'joined', avail: 'available', cd: 'cooldown', locked: 'locked', mon: 'waiting', idle: 'idle' };   // only used when a pill has no " · state" part
