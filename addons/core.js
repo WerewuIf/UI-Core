@@ -254,18 +254,32 @@
     // Every localStorage.setItem on the page, by any script, now clears space and retries once when the quota is hit.
     if (proto && rawSet && !noPatch) {
       proto.setItem = function (k, v) {
-        try { return rawSet.call(this, k, v); } catch (err) {
+        try { const r = rawSet.call(this, k, v); if (this === ls) forgetOverflow(k); return r; } catch (err) {
           if (this !== ls || !isQuota(err)) throw err;
           let old = 0; try { old = sizeOf(k, ls.getItem(k)); } catch (_) { /* */ }
           last = { key: String(k), chars: sizeOf(k, v), at: Date.now() };
           if (reclaim(Math.max(0, sizeOf(k, v) - old) + 1024, String(k)) > 0) {
-            try { return rawSet.call(this, k, v); } catch (e2) { err = e2; }
+            try { const r = rawSet.call(this, k, v); forgetOverflow(k); return r; } catch (e2) { err = e2; }
           }
           last.stillFull = true;
           notice('Browser storage is full and could not save \u201c' + label(kindOf(String(k))) + '\u201d. ' + describe(3));
           throw err;
         }
       };
+    }
+
+    // A value that anything writes straight into localStorage, or removes from it, is the newer truth: an older overflow copy of the same key
+    // must not keep shadowing it (read() prefers the overflow copy), or a removed value would come back and an updated one would revert.
+    // Never throws: it runs right after a write that already succeeded.
+    function forgetOverflow(k) {
+      try { k = String(k); if (ovf.size && ovf.has(k)) { ovf.delete(k); idbDel(k); tell(k, null); } } catch (_) { /* */ }
+    }
+    if (proto && rawRemove && !noPatch) {
+      proto.removeItem = function (k) { const r = rawRemove.call(this, k); if (this === ls) forgetOverflow(k); return r; };
+    }
+    const rawClear = proto && proto.clear;
+    if (proto && rawClear && !noPatch) {
+      proto.clear = function () { const r = rawClear.call(this); if (this === ls) { try { [...ovf.keys()].forEach(forgetOverflow); } catch (_) { /* */ } } return r; };
     }
 
     function report() {
@@ -278,7 +292,7 @@
       } catch (_) { /* storage blocked */ }
       items.sort((a, b) => b.chars - a.chars);
       const byKind = {}; items.forEach((x) => { byKind[x.what] = (byKind[x.what] || 0) + x.chars; });
-      return { chars: total, size: kb(total), items, byKind, overflow: [...ovf.keys()], code: code.stats(), lastFailure: last, cleared: cleared.slice() };
+      return { chars: total, size: kb(total), items, byKind, overflow: [...ovf.keys()], overflowChars: [...ovf.values()].reduce((n, v) => n + String(v == null ? '' : v).length, 0), code: code.stats(), lastFailure: last, cleared: cleared.slice() };
     }
     function describe(n) {
       const r = report();
@@ -325,9 +339,14 @@
     const loaded = (async () => {
       if (!hasIdb()) return;
       try {
-        const rq = {};
-        await idbRun('readonly', (st) => { rq.k = st.getAllKeys(); rq.v = st.getAll(); });
-        (rq.k.result || []).forEach((k, i) => { if (!/^big:/.test(k) && !ovf.has(k)) ovf.set(k, rq.v.result[i]); });
+        const rk = {};
+        await idbRun('readonly', (st) => { rk.k = st.getAllKeys(); });
+        const want = (rk.k.result || []).filter((k) => !/^big:/.test(k));      // (the big: values are read on demand, not here)
+        if (want.length) {
+          const rv = {};
+          await idbRun('readonly', (st) => { want.forEach((k) => { rv[k] = st.get(k); }); });
+          want.forEach((k) => { if (!ovf.has(k) && rv[k].result != null) ovf.set(k, rv[k].result); });   // a value saved since start is newer: keep it
+        }
       } catch (e) { idbFail('read', e); }
     })();
 
@@ -376,6 +395,7 @@
         if (codeOk) { try { await idbRun('readwrite', (st) => { st.delete(id); }, CODE_DB, 'code'); } catch (e) { idbFail('code delete', e); } }
       },
       legacy: (id) => lsCode(id),                          // a copy still in localStorage (IndexedDB unavailable or not read yet)
+      ids: () => [...new Set([...mem.keys(), ...lsCodeIds()])],   // every addon that has a saved copy, wherever it is kept
       stats() { let chars = 0; mem.forEach((v) => { chars += (v.code || '').length; }); return { where: codeOk ? 'IndexedDB' : 'localStorage', count: mem.size, chars }; },
     };
 
@@ -452,6 +472,14 @@
     const watchers = [];       // { re, method, cb }
     const abs = (u) => new URL(u, root.location.origin).href;
 
+    // The cache holds whole pages as text, and a long session meets thousands of different URLs (one per corpse, wave, mob...). Over CACHE_MAX
+    // entries the finished ones older than 5 minutes go, then the least recently used finished ones; a request still in flight is never dropped.
+    const CACHE_MAX = 150;
+    function sweep() {
+      const t = Date.now();
+      for (const [k, e] of cache) if (e.settled && t - e.ts > 300000) cache.delete(k);
+      for (const [k, e] of cache) { if (cache.size <= CACHE_MAX) break; if (e.settled) cache.delete(k); }
+    }
     // Cached, de-duplicated GET. Same URL in flight = same promise, no 2nd request.
     //   ttl   ms to reuse (default 30s)   force  skip cache
     //   key   custom cache key (use when `via` changes what the server returns)
@@ -463,9 +491,10 @@
       if (!o.force && hit && Date.now() - hit.ts < (o.ttl ?? 30000)) return hit.p;
       const run = () => root.fetch(href, { credentials: 'include', cache: 'no-store' })
         .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
-      const entry = { ts: Date.now(), href, p: o.via ? o.via(run) : run() };
-      cache.set(key, entry);
-      entry.p.then((text) => { textHooks.forEach((fn) => { try { fn(href, text, entry.ts); } catch (e) { warn('onText hook threw', e); } }); }, () => { if (cache.get(key) === entry) cache.delete(key); });
+      const entry = { ts: Date.now(), href, p: o.via ? o.via(run) : run(), settled: false };
+      cache.delete(key); cache.set(key, entry);                 // (re-inserted: the Map's order is then oldest-used first)
+      if (cache.size > CACHE_MAX) sweep();
+      entry.p.then((text) => { entry.settled = true; textHooks.forEach((fn) => { try { fn(href, text, entry.ts); } catch (e) { warn('onText hook threw', e); } }); }, () => { entry.settled = true; if (cache.get(key) === entry) cache.delete(key); });
       return entry.p;
     }
     // Everything fetched for real over the network (never a cache hit) is shown to these listeners: fn(href, text, startedAtMs).
@@ -1312,13 +1341,23 @@
   // Entry urls may be relative ("addons/x.js"): they resolve against the manifest's own URL.
   const resolveEntries = (j) => ((j && j.addons) || []).map((e) => Object.assign({}, e, { url: normalizeUrl(new URL(e.url, MANIFEST).href) }));
 
+  // Saved copies of addons that the manifest no longer lists (renamed, dropped) and that are not custom ones would stay in IndexedDB for good.
+  // Only ever called with a manifest that was just downloaded: offline, or with an empty list, nothing is removed.
+  function pruneCode(j) {
+    try {
+      if (!j || !Array.isArray(j.addons) || !j.addons.length) return;
+      const keep = new Set(j.addons.map((x) => x && x.id).filter(Boolean));
+      (cfg.get().custom || []).forEach((x) => keep.add(x.id));
+      storage.code.ids().forEach((id) => { if (!keep.has(id)) storage.code.del(id); });
+    } catch (_) { /* a clean-up must never get in the way of loading */ }
+  }
   async function loadManifest() {
     if (!MANIFEST || /YOU\/REPO/.test(MANIFEST)) return;
     let cached = null;
     try { cached = JSON.parse(localStorage.getItem('core:manifest') || 'null'); } catch (_) { /* */ }
     const mctl = new AbortController(); setTimeout(() => mctl.abort(), 8000);
     const refresh = pinned(MANIFEST).then((u) => root.fetch(u, { cache: 'no-cache', signal: mctl.signal })).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then((j) => { try { localStorage.setItem('core:manifest', JSON.stringify(j)); } catch (_) { /* */ } return j; });
+      .then((j) => { try { localStorage.setItem('core:manifest', JSON.stringify(j)); } catch (_) { /* */ } pruneCode(j); return j; });
     // Entry urls may be relative ("addons/x.js"): they resolve against the manifest's own URL,
     // so moving the repo means editing CONFIG.manifest only.
     const resolve = resolveEntries;
@@ -1436,7 +1475,7 @@
             j = await r.json();
           } finally { clearTimeout(timer); }
           try { localStorage.setItem('core:manifest', JSON.stringify(j)); } catch (_) { /* */ }
-          manifestEntries = resolveEntries(j);
+          manifestEntries = resolveEntries(j); pruneCode(j);
         } catch (err) { ui.toast('Could not reach the update list: ' + ((err && err.message) || err), false); return; }
       }
       const off = new Set(cfg.get().off);
@@ -3762,7 +3801,7 @@
 
   /* ------------------------------------------------------------ export --- */
   const Core = {
-    __isCore: true, apiLevel: API, version: '3.21.0', debug: false, tabId: TAB,
+    __isCore: true, apiLevel: API, version: '3.21.1', debug: false, tabId: TAB,
     esc, sleep, debounce, fmt, int, compact, parseNum, parseJson,
     on, off, once, emit,
     state, store, storage, player,
