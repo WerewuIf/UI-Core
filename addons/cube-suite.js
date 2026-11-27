@@ -41,6 +41,10 @@
  * Automator stops showing "working"), and a follow pin / ?instance_id= is only believed while that Cube is on the open list (a stale pin is dropped). An unreadable page (login, error, network) changes nothing.
  * v3.6.5: status().view = PvP joins / cap / FFA and the Shadow army slots as data ({ pvp, schedClear, ffaProgress, sa }), published with the status. The Automator's Overview reads it; without it
  * (the key was missing before) its Cube card said "PvP and Shadow army are not read yet" forever. null until PvP has been scanned once for the Cube.
+ * v3.8.0: per-mob TIMED caps (Normal profile). A mob can carry its own rows { hour, minute, noTime, mode: exp | fixed | loot | skip, fixedCap }; while a mob has rows they decide ITS
+ * cap in every stop condition (a row applies from its time until the next; the "no time" row applies before the first; with neither, that mob is not fought yet). Other mobs
+ * keep following the profile / their own rule. cube.pve.get() mobs carry `schedule` ([] = none; null on Fast Run); cube.pve.set({ mobSchedule: { nodeId, key, add? | idx, remove? | hour? |
+ * minute? | noTime? | mode? | fixedCap? | clear? } }). The schedule wake-ups include the mobs' times.
  * v3.7.0: (1) status().nodes pills now carry a third item: the cooldown END as a timestamp ([kind, text, until]), so the Automator can show a live countdown
  * without the status being rewritten every second (rounded to 10 s). (2) Per-mob stop rule: every PvE mob can override the profile's stop condition with its own
  * (exp | loot | cap = its own damage number) - cube.pve.set({ mob: { nodeId, key, mode?: ''|'exp'|'loot'|'cap', cap? } }); cube.pve.get() mobs carry `mode`. Both profiles (Normal and Fast Run).
@@ -65,7 +69,7 @@
  * v3.5.4: new capability cube.master.set(bool) so the Automator can switch Cube Suite's automation on / off (status().master already reported it, nothing could set it).
  * NOTE: addons.json must NOT give cube-suite a "match": this is a service that runs on any page. With a match Core skips it everywhere else and no cube.* capability exists there. */
 Core.module({
-  id: 'cube-suite', name: 'Cube Suite', icon: '🧊', version: '3.7.0',
+  id: 'cube-suite', name: 'Cube Suite', icon: '🧊', version: '3.8.0',
   provides: (api) => api && api.status ? {
     'cube.status':         { fn: api.status,    doc: 'what Cube Suite is doing (shared across tabs)', returns: '{ ok, mode, master, background, follow, running, instanceId, cleared, fastTargets }' },
     'cube.mode.set':       { fn: api.setMode,   doc: "switch Fast Run / Normal", args: "'fast' | 'normal'" },
@@ -76,8 +80,8 @@ Core.module({
     'cube.fastrun.start':  { fn: api.startFastRun, doc: 'follow that Cube, Fast Run on, automation on, background on', args: '{ instanceId }' },
     'cube.tyrant.auto':    { fn: api.setTyrantAuto, doc: 'on = Tyrant Conclave (node 9) automation is on for this Cube and for every new Cube; off = the Automator lets go (what it switched on goes off again)', args: 'boolean' },
     'cube.log.get':        { fn: api.logGet,    doc: 'the Cube Suite log of every tab, newest last; a shared "cube:log" event pings when it grew', args: '{ since?: ms timestamp, limit?: number }', returns: '{ ok, lines: [{ time, at, source: pvp|sa|pve|sys, level: info|warn|error, msg }] }' },
-    'cube.pve.get':        { fn: api.pveGet,    doc: 'PvE damage settings of the active profile (or args.profile) + every node\'s mobs (selected, cap); works with no Cube open', args: '{ profile?: normal|fast }', returns: '{ ok, profile, active, damageMode, fixedDamageCap, damageModel, nodes: [{ id, label, mobs: [{ key, name, selected, cap, mode }] }] }' },
-    'cube.pve.set':        { fn: api.pveSet,    doc: 'change the PvE damage settings of the active profile (same as the Cube panel); works with no Cube open', args: '{ profile?: normal|fast (default: the active one), damageMode?: exp|fixed|monster|loot|scheduled, damageModel?: eco|fast, fixedDamageCap?: number, useStaminaPotion?: boolean, staminaPotionExpCap?: number, useHpPotion?: boolean, copyFromOther?: true, mob?: { nodeId, key, selected?: boolean, cap?: number, mode?: none|exp|loot|cap (own stop rule for this mob; none = follow the profile) }, node?: { nodeId, selected: boolean }, schedule?: { nodeId, add?: true, idx?: number, remove?: true, hour?, minute?, noTime?, mode?, fixedCap? } }' },
+    'cube.pve.get':        { fn: api.pveGet,    doc: 'PvE damage settings of the active profile (or args.profile) + every node\'s mobs (selected, cap); works with no Cube open', args: '{ profile?: normal|fast }', returns: '{ ok, profile, active, damageMode, fixedDamageCap, damageModel, nodes: [{ id, label, mobs: [{ key, name, selected, cap, mode, schedule }] }] }' },
+    'cube.pve.set':        { fn: api.pveSet,    doc: 'change the PvE damage settings of the active profile (same as the Cube panel); works with no Cube open', args: '{ profile?: normal|fast (default: the active one), damageMode?: exp|fixed|monster|loot|scheduled, damageModel?: eco|fast, fixedDamageCap?: number, useStaminaPotion?: boolean, staminaPotionExpCap?: number, useHpPotion?: boolean, copyFromOther?: true, mob?: { nodeId, key, selected?: boolean, cap?: number, mode?: none|exp|loot|cap (own stop rule for this mob; none = follow the profile) }, node?: { nodeId, selected: boolean }, schedule?: { nodeId, add?: true, idx?: number, remove?: true, hour?, minute?, noTime?, mode?, fixedCap? }, mobSchedule?: { nodeId, key, add?: true, clear?: true, idx?: number, remove?: true, hour?, minute?, noTime?, mode?: exp|fixed|loot|skip, fixedCap? } (this mob\'s own timed caps, Normal profile only) }' },
   } : {},
   async init(Core) {
   'use strict';
@@ -479,6 +483,8 @@ Core.module({
     // FIX (b): PvE scheduled-cap breakpoints (active profile) wake the loop too, not just SA/PvP ones
     try {
       for (const list of Object.values(pveGetProfile().nodeSchedules || {}))
+        for (const e of list || []) if (!e.noTime && Number.isFinite(dsScheduleEntrySeconds(e))) secs.add(dsScheduleEntrySeconds(e));
+      for (const list of Object.values(pveGetProfile().mobSchedules || {}))               // v3.8.0: a mob's own timed caps wake the loop too
         for (const e of list || []) if (!e.noTime && Number.isFinite(dsScheduleEntrySeconds(e))) secs.add(dsScheduleEntrySeconds(e));
     } catch (_) { /* bad profile json: SA/PvP wake-ups still work */ }
     const key = [...secs].sort((a, b) => a - b).join(',');
@@ -3175,6 +3181,7 @@ Core.module({
       useHpPotion: false,
       selectedMobsByNode: {},
       nodeSchedules: mode === 'normal' ? {} : undefined,
+      mobSchedules: mode === 'normal' ? {} : undefined,   // a mob's own timed caps (Normal only): { [mobKey]: [{ hour, minute, noTime, mode: 'exp'|'fixed'|'loot'|'skip', fixedCap }] }
     };
   }
   function pveDefaultProfiles() { return { normal: pveDefaultProfile('normal'), fast: pveDefaultProfile('fast') }; }
@@ -3348,7 +3355,33 @@ Core.module({
     return maxReq > 0 ? maxReq : null;
   }
 
+  // A mob's OWN timed caps. While a mob has rows they decide ITS cap, whatever the stop condition is (the same rule as a room's rows in Scheduled mode:
+  // a row applies from its time until the next, the "no time" row applies before the first, and with neither the mob is not fought yet = cap 0).
+  const PVE_MOB_SCHED_MODES = ['exp', 'fixed', 'loot', 'skip'];
+  function pveMobScheduleRows(profile, name) {
+    const list = profile && profile.mobSchedules && profile.mobSchedules[normText(name)];
+    return Array.isArray(list) && list.length ? list : null;
+  }
+  function pveMobScheduleRow(rows) {                                                    // the row in force now (or null: before the first time and no default)
+    return dsGetActiveScheduleEntry(rows.filter(e => !e.noTime), saNowSeconds(), rows.find(e => e.noTime) || null);
+  }
+  function pveMobScheduleWaitUntil(profile, name) {                                     // "HH:MM" of the first time while that mob waits for it, else null
+    const rows = pveMobScheduleRows(profile, name); if (!rows) return null;
+    const timed = rows.filter(e => !e.noTime);
+    if (!timed.length || saNowSeconds() == null || pveMobScheduleRow(rows)) return null;
+    const sec = Math.min(...timed.map(dsScheduleEntrySeconds));
+    return `${String(Math.floor(sec / 3600)).padStart(2, '0')}:${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}`;
+  }
+
   function pveGetEffectiveCap(profile, name, mobEntry) {
+    const mobRows = pveMobScheduleRows(profile, name);
+    if (mobRows) {
+      const row = pveMobScheduleRow(mobRows);
+      if (!row || row.mode === 'skip') return 0;
+      if (row.mode === 'fixed') return row.fixedCap > 0 ? row.fixedCap : null;
+      if (row.mode === 'loot')  return mobEntry?.lootCap ?? null;
+      return mobEntry?.expCap ?? null;                                                  // 'exp'
+    }
     if (profile.damageMode === 'scheduled') {
       const nodeId   = mobEntry?.nodeId;
       const schedule = profile.nodeSchedules?.[nodeId];
@@ -4023,7 +4056,9 @@ Core.module({
       if (actionable.some(a => a.dgmid === mob.dgmid)) continue;
       const entry = pveGetMobState(mob.dgmid);
       const cap   = pveGetEffectiveCap(profile, mob.name, entry);
-      if (cap === 0) pveInfo(`Node ${nodeId}: ${mob.name} — skipped (cap set to 0)`);
+      const waitAt = cap === 0 ? pveMobScheduleWaitUntil(profile, mob.name) : null;
+      if (waitAt) pveInfo(`Node ${nodeId}: ${mob.name} — waits for its first timed cap at ${waitAt}`);
+      else if (cap === 0) pveInfo(`Node ${nodeId}: ${mob.name} — skipped (cap set to 0)`);
       else           pveInfo(`Node ${nodeId}: ${mob.name} — already capped (${entry?.damage}/${cap})`);
     }
 
@@ -5728,16 +5763,19 @@ Core.module({
         useStaminaPotion: !!p.useStaminaPotion, staminaPotionExpCap: Number(p.staminaPotionExpCap) || 0, useHpPotion: !!p.useHpPotion,
         nodes: PVE_TARGET_NODES.map((id) => {
           const has = Object.prototype.hasOwnProperty.call(p.selectedMobsByNode, id), sel = new Set(p.selectedMobsByNode[id] || []);
-          return { id, label: PVE_NODE_LABELS[id] || 'Node ' + id, mobs: pveGetNodeMobEntries(id).map(([key, name]) => ({ key, name, selected: has ? sel.has(key) : allIn, cap: Number(p.monsterCaps[key]) || 0, mode: (p.mobModes && p.mobModes[key]) || '' })),
+          return { id, label: PVE_NODE_LABELS[id] || 'Node ' + id, mobs: pveGetNodeMobEntries(id).map(([key, name]) => ({ key, name, selected: has ? sel.has(key) : allIn, cap: Number(p.monsterCaps[key]) || 0, mode: (p.mobModes && p.mobModes[key]) || '',
+              schedule: p.mobSchedules ? (p.mobSchedules[key] || []).map((e) => ({ hour: Number(e.hour) || 0, minute: Number(e.minute) || 0, noTime: !!e.noTime, mode: PVE_MOB_SCHED_MODES.includes(e.mode) ? e.mode : 'exp', fixedCap: Number(e.fixedCap) || 0 })) : null })),   // the mob's own timed caps (Normal only; [] = none, null on Fast Run)
             schedule: p.nodeSchedules ? (p.nodeSchedules[id] || []).map((e) => ({ hour: Number(e.hour) || 0, minute: Number(e.minute) || 0, noTime: !!e.noTime, mode: e.mode || 'exp', fixedCap: Number(e.fixedCap) || 0 })) : null };   // timed caps: Normal profile only (null on Fast Run)
         }) };
     },
     pveSet(o) {                                                                         // the same edits the Cube panel makes, same rules (see the change handlers in wireUI)
-      o = o || {}; const m = o.mob, nd = o.node, sc = o.schedule, nodeId = m ? Number(m.nodeId) : nd ? Number(nd.nodeId) : sc ? Number(sc.nodeId) : null;
+      o = o || {}; const m = o.mob, nd = o.node, sc = o.schedule, ms = o.mobSchedule, nodeId = m ? Number(m.nodeId) : nd ? Number(nd.nodeId) : sc ? Number(sc.nodeId) : ms ? Number(ms.nodeId) : null;
       const key = o.profile === 'fast' || o.profile === 'normal' ? o.profile : pveActiveProfileKey(), isActive = key === pveActiveProfileKey();   // which profile this edit is for
-      if ((m || nd || sc) && !PVE_TARGET_NODES.includes(nodeId)) return { ok: false, message: 'pve.set: unknown nodeId' };
+      if ((m || nd || sc || ms) && !PVE_TARGET_NODES.includes(nodeId)) return { ok: false, message: 'pve.set: unknown nodeId' };
       if (m && !m.key) return { ok: false, message: 'pve.set: mob needs a key' };
       if (sc && key !== 'normal') return { ok: false, message: 'pve.set: timed caps are a Normal-profile feature' };
+      if (ms && !ms.key) return { ok: false, message: 'pve.set: mobSchedule needs a key' };
+      if (ms && key !== 'normal') return { ok: false, message: 'pve.set: timed caps are a Normal-profile feature' };
       if (o.copyFromOther) { pveCopyProfileFromOtherMode(key); return api.pveGet({ profile: key }); }
       const modes = ['exp', 'fixed', 'monster', 'loot'].concat(key === 'normal' ? ['scheduled'] : []);   // timed caps are a Normal-profile feature
       const modeEdit = modes.includes(o.damageMode) || o.fixedDamageCap != null;
@@ -5765,6 +5803,25 @@ Core.module({
               if (Object.prototype.hasOwnProperty.call(PVE_SCHED_MODE_LABELS, sc.mode)) { e.mode = sc.mode; if (sc.mode === 'monster' && !e.monsterCaps) e.monsterCaps = { ...p.monsterCaps }; }
               if (sc.fixedCap != null) e.fixedCap = Math.max(0, parseInt(sc.fixedCap, 10) || 0);
             }
+          }
+        }
+        if (ms) {                                                                       // one row of ONE MOB's timed caps: { nodeId, key, add | clear | idx, remove | hour | minute | noTime | mode | fixedCap }
+          const mk = normText(ms.key), all = p.mobSchedules || (p.mobSchedules = {});
+          if (ms.clear) delete all[mk];
+          else {
+            const list = all[mk] || (all[mk] = []), idx = Number(ms.idx), e = list[idx];
+            if (ms.add) list.push({ hour: 0, minute: 0, mode: 'exp' });
+            else if (e) {
+              if (ms.remove) list.splice(idx, 1);
+              else {
+                if (ms.noTime === true) { list.forEach((x, i) => { if (i !== idx) x.noTime = false; }); e.noTime = true; } else if (ms.noTime === false) e.noTime = false;
+                if (ms.hour != null) e.hour = Math.min(23, Math.max(0, parseInt(ms.hour, 10) || 0));
+                if (ms.minute != null) e.minute = Math.min(59, Math.max(0, parseInt(ms.minute, 10) || 0));
+                if (PVE_MOB_SCHED_MODES.includes(ms.mode)) e.mode = ms.mode;
+                if (ms.fixedCap != null) e.fixedCap = Math.max(0, parseInt(ms.fixedCap, 10) || 0);
+              }
+            }
+            if (!list.length) delete all[mk];                                          // no rows left = the mob follows the profile again
           }
         }
         if (!m) return;
