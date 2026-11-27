@@ -68,7 +68,7 @@
     {
       "id": "automator",
       "name": "Automator",
-      "version": "1.15.19",
+      "version": "1.15.20",
       "url": "addons/automator.js",
       "button": true
     },
