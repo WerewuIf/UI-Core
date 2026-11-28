@@ -5,12 +5,23 @@
  *                                    the guild's OPEN DUNGEONS under Guild, Battle Pass daily quests,
  *                                    your WEEKLY RANK and damage under your name
  *   pets             pets.php        Feed button on each pet with the treats that reach the next level
- *   dungeon-attack   guild_dungeon_location.php   Quick attack panel: every monster starts ticked (tick a whole kind at once); pick a stop rule (a number of hits, or the
- *                                    damage on each monster reaching its EXP cap / the same cap / loot cap / a cap per kind of monster) and press Attack.
+ *   dungeon-attack   guild_dungeon_location.php   Quick attack panel: every monster starts ticked (tick a whole kind at once); pick Hits (a number of hits on each monster) or
+ *                                    Per mob (each kind gets its own rule: a damage cap, EXP cap, a loot tier or item, hits, or skip) and press Attack.
  *                                    Always on, not options: Eco attack choice (starts with Slash on an unlearned monster), no pause between hits, join a monster first.
- *                                    Other settings: the Bigger hit switch (cap modes: reach a cap even when the monster has less HP left) and the two potion switches.
+ *                                    Other settings: the Bigger hit switch (rules that stop at a cap: reach it even when the monster has less HP left) and the two potion switches.
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
+ *
+ *   v2.2.9  Quick attack panel tidied for two modes: the Hits / Per mob switch is two equal halves (it was still laid out for five buttons); Hits is one row
+ *           (the attack and "N hits each" side by side); Per mob loses its two filler rows and the hint line shows only there. Shorter in both modes.
+ *
+ *   v2.2.8  Quick attack has two modes: Hits and Per mob. EXP cap, Same cap and Loot cap are gone, because a Per mob rule does each of them for any kind (set every kind to
+ *           EXP cap, Loot or the same Cap). A mode saved by an older version just opens in Hits. The hidden single-cap setting and its box are removed.
+ *
+ *   v2.2.7  Per mob: every kind picks its OWN stop rule (Cap, EXP cap, Loot, Hits or Skip), so one dungeon can mix them; a Loot rule can target the rarest drop (as before),
+ *           a whole tier (e.g. Rare = its highest damage requirement) or one item, read from the monster's battle page (a kind that is all dead is read once too, so its
+ *           rule can be set for the next dungeon); the target column names it (Loot · Rare, Hits 4, ...). Tapping the empty space on a
+ *           row's name line now selects the row; only the picture, the name's text and its pills open the monster.
  *
  *   v2.2.6  Quick attack rows: tap a row to select / unselect it (picks any few of them, works on a phone); tap the picture or the name to open that monster;
  *           a dead row has nothing to select, so a tap anywhere on it opens it. Ctrl / Cmd / Shift + click on the picture or name selects instead of opening.
@@ -34,7 +45,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.6", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.9", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -799,12 +810,9 @@ const VS = (() => {
   /* Same stopping rules as Cube Suite's PvE caps (and the old Veyra auto farm): what "until damage on the monster" means. */
   const MODES = [
     ['hits',    'Hits',     'A set number of hits on each monster.'],
-    ['exp',     'EXP cap',  'Stops each monster at its own EXP cap.'],
-    ['fixed',   'Same cap', 'Stops every monster at the same damage.'],
-    ['loot',    'Loot cap', 'Stops each monster at the damage for its rarest drop.'],
-    ['monster', 'Per mob',  'A damage cap for each kind. Blank skips that kind.'],
+    ['monster', 'Per mob',  'Each kind gets its own rule: a damage cap, EXP cap, a loot tier or item, a number of hits, or skip.'],
   ];
-  const DEFAULTS = { skill: 1, mode: 'hits', hits: 1, cap: 0, mobCaps: {}, overkill: true, staminaPotion: false, hpPotion: false };
+  const DEFAULTS = { skill: 1, mode: 'hits', hits: 1, mobCaps: {}, mobRules: {}, overkill: true, staminaPotion: false, hpPotion: false };
   /* Not options any more: the attack is always picked the Eco way (saves stamina), there is no pause between hits, and a monster is always joined first. */
   const Core = window.Core;
   const hasSettings = VS.ok;
@@ -818,8 +826,8 @@ const VS = (() => {
         { key: 'skill', type: 'select', hidden: true, options: SKILLS.map((s) => [s[0], s[2] + ' (' + s[0] + ' stamina)']), default: DEFAULTS.skill },
         { key: 'mode', type: 'select', hidden: true, options: MODES.map((m) => [m[0], m[1]]), default: DEFAULTS.mode },
         { key: 'hits', type: 'number', hidden: true, min: 1, max: 100000, default: DEFAULTS.hits },
-        { key: 'cap', type: 'number', hidden: true, min: 0, default: DEFAULTS.cap },
         { key: 'mobCaps', type: 'json', hidden: true, default: DEFAULTS.mobCaps },
+        { key: 'mobRules', type: 'json', hidden: true, default: DEFAULTS.mobRules },
         { key: 'overkill', type: 'bool', hidden: true, default: DEFAULTS.overkill },
         { key: 'staminaPotion', type: 'bool', hidden: true, default: DEFAULTS.staminaPotion },
         { key: 'hpPotion', type: 'bool', hidden: true, default: DEFAULTS.hpPotion },
@@ -859,6 +867,29 @@ const VS = (() => {
   const modeOf = () => { const m = String(S.get('mode')); return MODES.some((x) => x[0] === m) ? m : 'hits'; };
   const damageModelOf = () => 'eco';
   const mobCaps = () => { const v = S.get('mobCaps'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; };
+  const mobRules = () => { const v = S.get('mobRules'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; };
+  /* Per mob: every kind picks its own stop rule (saved by monster name). The number a "Cap" rule uses is kept in mobCaps, so older saved caps still work and
+     a kind keeps its number when it is switched to another rule and back. ruleFor() turns the panel's mode (or the kind's own rule) into what ONE monster is given. */
+  const RULES = ['cap', 'exp', 'loot', 'hits', 'skip'];
+  function ruleFor(name) {
+    const gm = modeOf(), k = norm(name);
+    if (gm === 'hits') return { mode: 'hits', hits: Math.max(1, Math.floor(Number(S.get('hits')) || 1)) };
+    const r = mobRules()[k] || {}, kind = RULES.includes(r.rule) ? r.rule : 'cap';
+    if (kind === 'skip') return { mode: 'skip', why: 'skipped by its rule' };
+    if (kind === 'cap') { const v = num(mobCaps()[k]); return v ? { mode: 'fixed', cap: v } : { mode: 'skip', why: 'no cap set' }; }
+    if (kind === 'hits') return { mode: 'hits', hits: Math.max(1, Math.floor(Number(r.hits) || Number(S.get('hits')) || 1)) };
+    if (kind === 'exp') return { mode: 'exp' };
+    return { mode: 'loot', lootPick: typeof r.loot === 'string' && r.loot ? r.loot : 'all' };
+  }
+  // Loot target: 'all' = the rarest drop (highest damage requirement), 'tier:RARE' = the highest requirement among that tier's drops, 'item:Name' = that item's requirement.
+  function lootCapFor(info, pick) {
+    if (!info) return null;
+    if (!pick || pick === 'all' || !info.loot || !info.loot.length) return info.lootCap;
+    const kind = pick.slice(0, pick.indexOf(':')), key = pick.slice(pick.indexOf(':') + 1);
+    const items = info.loot.filter((x) => (kind === 'tier' ? x.tier === key : x.name === key) && x.req > 0);
+    return items.length ? Math.max(...items.map((x) => x.req)) : info.lootCap;
+  }
+  const tierTitle = (t) => (t ? t.charAt(0).toUpperCase() + t.slice(1).toLowerCase() : '');
 
   /* ----------------------------------------------------------------- cards */
   const cards = () => [...document.querySelectorAll('.mon')].filter((c) => c.querySelector('a[href*="dgmid="]'));
@@ -1081,11 +1112,18 @@ const VS = (() => {
       const m = /dmg req:\s*([\d,]+)/i.exec(norm(chip.textContent));
       if (m) lootCap = Math.max(lootCap, Number(m[1].replace(/,/g, '')) || 0);
     });
+    // Every drop with its tier and damage requirement, in page order (tier headings are h4.tier-head), so a kind can be told to stop at a chosen tier or item.
+    const loot = []; let tier = '';
+    doc.querySelectorAll('h4.tier-head, .loot-card').forEach((n) => {
+      if (n.matches('h4.tier-head')) { tier = norm(n.textContent).toUpperCase(); return; }
+      const m = [...n.querySelectorAll('.chip')].map((x) => /dmg req:\s*([\d,]+)/i.exec(norm(x.textContent))).find(Boolean);
+      loot.push({ tier, name: String((n.querySelector('.loot-name') || {}).textContent || '').replace(/\s+/g, ' ').trim(), req: m ? Number(m[1].replace(/,/g, '')) || 0 : 0 });
+    });
     // Same HP bootstrap as Cube Suite: data-maxhp first, visible current/max text as fallback.
     let monsterMaxHp = Number(doc.querySelector('#yourStats')?.getAttribute('data-maxhp')) || 0, hpNow = null;
     const hpM = /([\d,]+)\s*\/\s*([\d,]+)/.exec((doc.querySelector('#hpText') || {}).textContent || '');
     if (hpM) { if (!monsterMaxHp) monsterMaxHp = Number(hpM[2].replace(/,/g, '')) || 0; hpNow = Number(hpM[1].replace(/,/g, '')); }
-    return { hpNow: Number.isFinite(hpNow) ? hpNow : null, damage: dmg ? Number(String(dmg).replace(/[^\d]/g, '')) || 0 : 0, expCap, lootCap: lootCap > 0 ? lootCap : null, monsterMaxHp: monsterMaxHp > 0 ? monsterMaxHp : null };
+    return { hpNow: Number.isFinite(hpNow) ? hpNow : null, damage: dmg ? Number(String(dmg).replace(/[^\d]/g, '')) || 0 : 0, expCap, lootCap: lootCap > 0 ? lootCap : null, loot, monsterMaxHp: monsterMaxHp > 0 ? monsterMaxHp : null };
   }
 
   // Damage history/attack selection is shared with Cube Suite above; no separate Hits-mode estimator.
@@ -1093,7 +1131,7 @@ const VS = (() => {
   /* ------------------------------------------------------------------- run */
   const run = { on: false, stop: false, queue: 0, done: 0, hits: 0, damage: 0, kills: 0, capped: 0, skipped: [], notes: [], cur: null, note: '' };
   const strip = (msg) => String(msg || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
-  const capName = { exp: 'EXP cap', fixed: 'cap', loot: 'loot cap', monster: 'cap' };
+  const capName = { exp: 'EXP cap', fixed: 'cap', loot: 'loot cap' };
 
   /* Potions go through Core.potions, the one potion user shared by every addon and tab. `since` is when THIS run saw the need (the moment it sent the attack the
      server refused): a potion any other script or tab used after that already covers it, so Core turns the request down instead of using a second one. */
@@ -1104,9 +1142,8 @@ const VS = (() => {
 
   async function attackMonsters(mids) {
     if (run.on) return;
-    const mode = modeOf(), want = Number(S.get('skill')) || 1, hits = Math.max(1, Math.floor(Number(S.get('hits')) || 1));
+    const want = Number(S.get('skill')) || 1;
     let staminaAvailable = readStamina(), seenAt = Date.now();                  // seenAt: when the stamina number we hold was true
-    if (mode === 'fixed' && !num(S.get('cap'))) { run.note = 'Type a damage cap first.'; paintStatus('bad'); return; }
     Object.assign(run, { on: true, stop: false, queue: mids.length, done: 0, hits: 0, damage: 0, kills: 0, capped: 0, skipped: [], notes: [], cur: null, note: '' });
     paintStatus(); refreshBar();
     let why = '';
@@ -1116,14 +1153,14 @@ const VS = (() => {
       let c = byMid(mid);
       if (!c || isDead(c)) { run.done++; continue; }
       const name = nameOf(c);
+      const rule = ruleFor(name);                                  // its own rule in Per mob, otherwise the panel's mode
+      if (rule.mode === 'skip') { const why1 = name + ': ' + rule.why; if (!run.skipped.includes(why1)) run.skipped.push(why1); run.done++; continue; }      // listed once per kind
+      const mode = rule.mode, hits = rule.hits;
 
       // 1. What is the stopping point for this monster?
       let cap = null, dealt = 0, monsterMaxHp = null, hpNow = null;
       if (mode !== 'hits') {
-        if (mode === 'monster') {
-          cap = num(mobCaps()[norm(name)]);
-          if (!cap) { run.skipped.push(name + ': no cap set'); run.done++; continue; }
-        } else if (mode === 'fixed') cap = num(S.get('cap'));
+        if (mode === 'fixed') cap = rule.cap;
         run.note = 'Reading ' + name + '…'; run.cur = null; paintStatus();
         const info = await lookup(mid);
         if (run.stop) { why = 'stopped'; break; }
@@ -1132,7 +1169,7 @@ const VS = (() => {
         dealt = info.damage;                                     // existing damage on the mob counts toward the stop condition
         monsterMaxHp = info.monsterMaxHp; hpNow = info.hpNow;
         if (mode === 'exp') cap = info.expCap;
-        else if (mode === 'loot') cap = info.lootCap;
+        else if (mode === 'loot') cap = lootCapFor(info, rule.lootPick);
         if (monsterMaxHp && dealt >= monsterMaxHp) { if (c) markDead(c); run.kills++; run.done++; run.notes.push(name + ' was already at its HP limit'); continue; }
         if (cap == null) run.notes.push(name + ' has no ' + (mode === 'exp' ? 'EXP cap' : 'loot requirement') + ': continuing until it is dead');
         else if (dealt >= cap) { run.capped++; run.done++; run.notes.push(name + ' was already at its ' + capName[mode]); continue; }
@@ -1231,7 +1268,7 @@ const VS = (() => {
     const bits = [fmt(run.hits) + ' hits'];
     if (run.damage) bits.push(compact(run.damage) + ' damage');
     if (run.kills) bits.push(run.kills + ' killed');
-    if (run.capped) bits.push(run.capped + ' at the ' + (mode === 'hits' ? 'cap' : capName[mode]));
+    if (run.capped) bits.push(run.capped + ' at their cap');
     if (run.skipped.length) bits.push('left alone: ' + run.skipped.slice(0, 3).join('; ') + (run.skipped.length > 3 ? ' and ' + (run.skipped.length - 3) + ' more' : ''));
     run.note = (why && why !== 'stopped' ? '⚠ ' + why + ' · ' : why === 'stopped' ? 'Stopped · ' : '✔ Done · ') + bits.join(', ') + (run.notes.length ? ' · ' + run.notes.slice(0, 2).join('; ') : '');
     paintStatus(why && why !== 'stopped' ? 'bad' : 'ok'); refreshBar();
@@ -1278,23 +1315,24 @@ const VS = (() => {
   const hpOf = (c) => { const t = hpTextEl(c), m = t && /([\d,]+)\s*\/\s*([\d,]+)/.exec(t.textContent); return m ? { now: Number(m[1].replace(/,/g, '')), max: Number(m[2].replace(/,/g, '')) } : null; };
   const learnedFor = (name) => { const h = loadAttackHistory()[norm(name) || '__unknown__']; return !!(h && Object.values(h).some((v) => v && v.length)); };
   function capFor(c) {
-    const mode = modeOf(), name = nameOf(c), mid = midOf(c);
-    if (mode === 'hits') { const n = Math.max(1, Math.floor(Number(S.get('hits')) || 1)); return { label: 'Hits', val: String(n), cap: null, hit: true }; }
-    if (mode === 'fixed') { const v = num(S.get('cap')); return v ? { label: 'Your cap', val: compact(v), cap: v, dealt: (infoCache.get(mid) || {}).damage || 0 } : { label: 'Your cap', val: 'Not set', cap: null, none: true }; }
-    if (mode === 'monster') { const v = num(mobCaps()[norm(name)]); return v ? { label: 'Your cap', val: compact(v), cap: v, dealt: (infoCache.get(mid) || {}).damage || 0 } : { label: 'Your cap', val: 'Skip', cap: null, none: true }; }
-    const label = mode === 'exp' ? 'EXP cap' : 'Loot cap';
+    const name = nameOf(c), mid = midOf(c), rule = ruleFor(name);
+    if (rule.mode === 'hits') return { label: 'Hits', val: String(rule.hits), cap: null, hit: true };
+    if (rule.mode === 'skip') return { label: 'Your cap', val: 'Skip', cap: null, none: true };
+    if (rule.mode === 'fixed') return rule.cap ? { label: 'Your cap', val: compact(rule.cap), cap: rule.cap, dealt: (infoCache.get(mid) || {}).damage || 0 } : { label: 'Your cap', val: 'Skip', cap: null, none: true };
+    const pick = rule.lootPick && rule.lootPick !== 'all' ? rule.lootPick : '';
+    const pk = pick.slice(pick.indexOf(':') + 1), label = rule.mode === 'exp' ? 'EXP cap' : pick ? 'Loot · ' + (pick.startsWith('tier:') ? tierTitle(pk) : pk).slice(0, 14) : 'Loot cap';
     let info = infoCache.get(mid);
     if (!info && isDead(c)) { const sib = cards().find((x) => infoCache.get(midOf(x)) && norm(nameOf(x)) === norm(name)); if (sib) info = Object.assign({}, infoCache.get(midOf(sib)), { damage: 0 }); }      // same kind, same caps
     if (info === undefined) return { label, val: '…', cap: null, wait: true };
     if (!info) return { label, val: 'Unreadable', cap: null, none: true, warn: true };
-    const v = mode === 'exp' ? info.expCap : info.lootCap;
+    const v = rule.mode === 'exp' ? info.expCap : lootCapFor(info, rule.lootPick);
     return v ? { label, val: compact(v), cap: v, dealt: info.damage || 0 } : { label, val: 'No cap', cap: null, none: true };
   }
   function planFor(c, cf) {
     const name = nameOf(c), hp = hpOf(c);
     if (cf.hit) { const a = ATTACKS.find((x) => x.stamina === (Number(S.get('skill')) || 1)) || ATTACKS[0]; return { text: a.label, tone: '' }; }
     if (cf.wait) return { text: 'Reading its battle page', tone: '' };
-    if (cf.none) return { text: cf.warn ? 'Left alone' : cf.val === 'Skip' ? 'Left alone' : cf.val === 'Not set' ? 'Type a cap above' : 'Hits until dead', tone: cf.warn ? 'warn' : '' };
+    if (cf.none) return { text: cf.warn ? 'Left alone' : cf.val === 'Skip' ? 'Left alone' : 'Hits until dead', tone: cf.warn ? 'warn' : '' };
     const need = cf.cap - (cf.dealt || 0);
     if (need <= 0) return { text: 'Already at its cap', tone: '' };
     const stamina = readStamina(), hpNow = hp ? hp.now : null;
@@ -1342,17 +1380,18 @@ const VS = (() => {
     }
   }
   let planTimer = 0;
-  function schedulePlans() { if (planTimer) return; planTimer = setTimeout(() => { planTimer = 0; cards().forEach(paintPlan); }, 60); }
+  function schedulePlans() { if (planTimer) return; planTimer = setTimeout(() => { planTimer = 0; cards().forEach(paintPlan); paintKindLoot(); }, 60); }
   // EXP cap and loot cap live on each monster's battle page. Read them one at a time, slowly, once per page load (a run refreshes the one it is on).
   let infoBusy = false;
-  const capLookupMode = () => modeOf() === 'exp' || modeOf() === 'loot';
+  const needsInfo = (c) => { const m = ruleFor(nameOf(c)).mode; return m === 'exp' || m === 'loot'; };      // does this monster's rule read its battle page?
+  const capLookupMode = () => cards().some(needsInfo);
   async function ensureInfo() {
     if (infoBusy || !capLookupMode()) return;
     infoBusy = true;
     try {
       for (const c of cards()) {
         if (!capLookupMode() || run.on) break;
-        const mid = midOf(c); if (!mid || isDead(c) || infoCache.has(mid)) continue;
+        const mid = midOf(c); if (!mid || isDead(c) || infoCache.has(mid) || !needsInfo(c)) continue;
         infoCache.set(mid, (await lookup(mid)) || false);
         schedulePlans(); await sleep(150);
       }
@@ -1360,7 +1399,7 @@ const VS = (() => {
       const tried = new Set();
       for (const c of cards()) {
         if (!capLookupMode() || run.on) break;
-        const mid = midOf(c), k = norm(nameOf(c)); if (!mid || !isDead(c) || tried.has(k) || infoCache.has(mid)) continue;
+        const mid = midOf(c), k = norm(nameOf(c)); if (!mid || !isDead(c) || tried.has(k) || infoCache.has(mid) || !needsInfo(c)) continue;
         tried.add(k); if (cards().some((x) => norm(nameOf(x)) === k && infoCache.get(midOf(x)))) continue;
         infoCache.set(mid, (await lookup(mid)) || false);
         schedulePlans(); await sleep(150);
@@ -1373,6 +1412,27 @@ const VS = (() => {
   // set for the next dungeon (caps are saved by monster name), in the other modes it shows the same dead kinds as the rows below.
   const kindEls = new Map();
   let noneEl = null;
+  const kindLoot = (k) => { for (const c of cards()) { if (norm(nameOf(c)) !== k) continue; const i = infoCache.get(midOf(c)); if (i && i.loot && i.loot.some((x) => x.req > 0)) return i.loot; } return null; };
+  function paintKindLoot() {
+    kindEls.forEach(({ lootSel, ruleSel }, k) => {
+      if (!lootSel || document.activeElement === lootSel) return;
+      const pick = (mobRules()[k] || {}).loot || 'all', loot = kindLoot(k), opts = [['all', 'All loot (rarest)']];
+      if (loot) {
+        const tiers = [], seen = new Set();
+        loot.forEach((x) => { if (x.req > 0 && x.tier && !seen.has(x.tier)) { seen.add(x.tier); tiers.push(x.tier); } });
+        tiers.forEach((t) => opts.push(['tier:' + t, tierTitle(t) + ' · ' + compact(Math.max(...loot.filter((x) => x.tier === t).map((x) => x.req)))]));
+        loot.filter((x) => x.req > 0 && x.name).forEach((x) => opts.push(['item:' + x.name, x.name + ' · ' + compact(x.req)]));
+      } else {
+        if (pick !== 'all') opts.push([pick, pick.startsWith('tier:') ? tierTitle(pick.slice(5)) : pick.slice(pick.indexOf(':') + 1)]);
+        if (ruleSel.value === 'loot') opts.push(['', 'Reading its loot…']);
+      }
+      const sig = JSON.stringify(opts) + '|' + pick;
+      if (lootSel._sig === sig) return;
+      lootSel._sig = sig;
+      lootSel.replaceChildren(...opts.map(([v, l]) => el('option', { value: v, disabled: v === '' || null }, l)));
+      lootSel.value = opts.some((o) => o[0] === pick) ? pick : 'all';
+    });
+  }
   const aliveOf = (key) => cards().filter((c) => norm(nameOf(c)) === key && !isDead(c));
   const isTicked = (c) => { const cb = c.querySelector('.uic-da-pick input'); return !!(cb && cb.checked); };
   function refreshMobGroupCounts() {
@@ -1395,39 +1455,43 @@ const VS = (() => {
       const box = el('input', { type: 'checkbox', 'aria-label': 'Select every ' + name });
       box.addEventListener('change', () => { aliveOf(k).forEach((c) => { const cb = c.querySelector('.uic-da-pick input'); if (cb && !cb.disabled) cb.checked = box.checked; }); refreshBar(); });
       const count = el('span', { class: 'uic-da-kcount' });
+      const r0 = mobRules()[k] || {}, rule0 = RULES.includes(r0.rule) ? r0.rule : 'cap';
+      const saveRule = (patch) => { const all = Object.assign({}, mobRules()); all[k] = Object.assign({}, all[k], patch); S.set('mobRules', all); };
+      const ruleSel = el('select', { class: 'uic-da-control uic-da-mobrule', 'aria-label': 'Stop rule for ' + name, title: 'What to stop at for ' + name }, [['cap', 'Cap'], ['exp', 'EXP cap'], ['loot', 'Loot'], ['hits', 'Hits'], ['skip', 'Skip']].map(([v, l]) => el('option', { value: v }, l)));
+      ruleSel.value = rule0;
       const cap = el('input', { class: 'uic-da-control uic-da-mobcap', type: 'text', inputmode: 'numeric', placeholder: 'skip', value: num(saved[k]) ? fmt(saved[k]) : '', 'data-mob': k, 'aria-label': 'Damage cap for ' + name, title: 'Damage cap for ' + name + '. Leave blank to skip this kind.' });
       cap.addEventListener('change', () => {
         const v = num(cap.value); cap.value = v ? fmt(v) : '';
         const all = Object.assign({}, mobCaps()); if (v) all[k] = v; else delete all[k];
         S.set('mobCaps', all); schedulePlans();
       });
-      const chip = el('label', { class: 'uic-da-kind', title: 'Tick or untick every ' + name }, box, el('span', { class: 'uic-da-kname' }, name), count, cap);
-      kindEls.set(k, { box, count, chip });
+      const hitsIn = el('input', { class: 'uic-da-control uic-da-mobhits', type: 'text', inputmode: 'numeric', placeholder: 'hits', value: String(Math.max(1, Math.floor(Number(r0.hits) || Number(S.get('hits')) || 1))), 'aria-label': 'Hits for ' + name, title: 'Hits on each ' + name });
+      hitsIn.addEventListener('change', () => { const v = Math.max(1, Math.floor(num(hitsIn.value) || 1)); hitsIn.value = String(v); saveRule({ hits: v }); schedulePlans(); });
+      const lootSel = el('select', { class: 'uic-da-control uic-da-mobloot', 'aria-label': 'Loot to reach for ' + name, title: 'Stop when ' + name + ' has done the damage needed for this loot' });
+      lootSel.addEventListener('change', () => { saveRule({ loot: lootSel.value }); schedulePlans(); });
+      ruleSel.addEventListener('change', () => { saveRule({ rule: ruleSel.value }); chip.dataset.rule = ruleSel.value; paintKindLoot(); schedulePlans(); ensureInfo(); });
+      const ctl = el('span', { class: 'uic-da-mobctl' }, ruleSel, cap, hitsIn, lootSel);
+      const chip = el('label', { class: 'uic-da-kind', title: 'Tick or untick every ' + name, 'data-rule': rule0 }, box, el('span', { class: 'uic-da-kname' }, name), count, ctl);
+      kindEls.set(k, { box, count, chip, ruleSel, lootSel });
       kids.push(chip);
     });
     noneEl = el('div', { class: 'uic-da-muted uic-da-none' }, 'No monsters left to attack.'); noneEl.hidden = true;
     kindsEl.replaceChildren(...kids, noneEl);
-    refreshMobGroupCounts();
+    refreshMobGroupCounts(); paintKindLoot();
   }
   // The part of the panel that depends on the selected stop rule.
   function drawBody() {
     if (!bodyEl) return;
     const mode = modeOf();
-    if (hintEl) hintEl.textContent = MODES.find((m) => m[0] === mode)[2];
     const kids = [];
     if (mode === 'hits') {
       const inp = el('input', { class: 'uic-da-control uic-da-num', type: 'number', min: '1', max: '100000', value: String(S.get('hits')), 'aria-label': 'Hits per monster', title: 'Hits per monster' });
       inp.addEventListener('change', () => { const v = Math.max(1, Math.floor(Number(inp.value) || 1)); inp.value = String(v); S.set('hits', v); schedulePlans(); });
       kids.push(skillSel, el('label', { class: 'uic-da-unit' }, inp, el('span', null, 'hits each')));
-    } else {
-      kids.push(el('div', { class: 'uic-da-ro', title: 'Eco picks the cheapest attack that still reaches the cap, from the damage it has learned for each monster. It starts with Slash on a monster it has not learned yet.' }, 'Attack: auto (Eco)'));
     }
+    // Hits is self-explanatory (an attack and a number). Per mob gets ONE line: the rule is set on each kind below, the attack is always Eco.
+    if (hintEl) { hintEl.hidden = mode === 'hits'; hintEl.textContent = mode === 'hits' ? '' : 'Set a rule for each kind below. The attack is picked for you (Eco): the cheapest one that still reaches the rule.'; hintEl.title = mode === 'hits' ? '' : 'Eco uses the damage it has learned for each monster, and starts with Slash on a monster it has not learned yet.'; }
     if (overkillEl) overkillEl.hidden = mode === 'hits';
-    if (mode === 'fixed') {
-      const inp = el('input', { class: 'uic-da-control uic-da-cap', type: 'text', inputmode: 'numeric', placeholder: 'Damage cap, e.g. 5m', value: num(S.get('cap')) ? fmt(S.get('cap')) : '', 'aria-label': 'Damage cap for every monster', title: 'Damage cap for every monster' });
-      inp.addEventListener('change', () => { const v = num(inp.value); inp.value = v ? fmt(v) : ''; S.set('cap', v); schedulePlans(); });
-      kids.push(inp);
-    } else if (mode !== 'hits') kids.push(el('div', { class: 'uic-da-ro' }, { exp: 'Cap: set by each monster', loot: 'Cap: rarest drop', monster: 'Cap: set per kind' }[mode]));
     bodyEl.replaceChildren(...kids);
     if (kindsEl) kindsEl.classList.toggle('caps', mode === 'monster');
     drawKinds(); schedulePlans(); ensureInfo();
@@ -1444,6 +1508,12 @@ const VS = (() => {
     drawBody();
   }
 
+  // The name line is a full-width box: only a tap that lands on its text or pills (a few px of slack) counts as a tap on the name.
+  function onNameText(c, e) {
+    const n = e.target.closest && e.target.closest('.uic-da-nm'); if (!n) return false;
+    const rg = document.createRange(); rg.selectNodeContents(n);
+    return [...rg.getClientRects()].some((r) => e.clientX >= r.left - 6 && e.clientX <= r.right + 6 && e.clientY >= r.top - 4 && e.clientY <= r.bottom + 4);
+  }
   function setRowTitle(c) { c.title = isDead(c) ? 'Tap to open' : 'Tap to select · tap the picture or name to open'; }
   function decorateCard(c) {
     if (c.dataset.uicDa) return;
@@ -1462,7 +1532,7 @@ const VS = (() => {
     c.addEventListener('click', (e) => {
       if (e.target.closest('a,button,input,label,select')) return;
       const sel = window.getSelection && window.getSelection(); if (sel && !sel.isCollapsed && c.contains(sel.anchorNode)) return;     // dragging to copy its text is not a click
-      const openZone = !!e.target.closest('img, .uic-da-nm');                    // the picture and the name (with its pills) open the monster
+      const openZone = !!e.target.closest('img') || onNameText(c, e);              // the picture and the name's own text / pills open the monster, not the empty space beside them
       const pick = !cb.disabled && (openZone ? (e.ctrlKey || e.metaKey || e.shiftKey) : true);
       if (pick) { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); return; }
       const go = c.querySelector('a[href*="dgmid="]'); if (go) go.click();
@@ -1531,10 +1601,9 @@ const VS = (() => {
       .uic-da-title{font-size:16px;font-weight:700;color:${T.t1}}
       .uic-da-head .uic-da-link{margin:-4px -8px -4px 0}
       .uic-da-hint{margin:0;font-size:13px;color:${T.t3}}
-      .uic-da-body{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:center}
+      .uic-da-body{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}
       .uic-da-body:empty{display:none}
-      .uic-da-skill,.uic-da-cap{width:100%}
-      .uic-da-ro{display:flex;align-items:center;min-width:0;height:36px;padding:0 12px;border-radius:8px;background:${T.card};font-size:13px;color:${T.t3}}
+      .uic-da-skill{width:100%}
       .uic-da-num{width:72px;text-align:right}
       .uic-da-unit{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;color:${T.t2}}
       /* Kind cells and potion switches share one cell shape: 36px high, 8px radius, same border. */
@@ -1549,8 +1618,18 @@ const VS = (() => {
       .uic-da-kind input[type=checkbox]:checked::after{content:'';position:absolute;left:3px;top:3px;width:8px;height:4px;border:solid #fff;border-width:0 0 2px 2px;transform:rotate(-45deg)}
       .uic-da-kind input[type=checkbox]:indeterminate::after{content:'';position:absolute;left:2px;top:6px;width:10px;height:2px;background:#fff;border-radius:1px}
       .uic-da-kind input[type=checkbox]:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
-      .uic-da-kind .uic-da-mobcap{display:none;flex:0 0 96px;width:96px;height:28px;padding:0 8px;text-align:right;font-size:13px}
-      .uic-da-kinds.caps .uic-da-kind .uic-da-mobcap{display:block}
+      /* Per mob: one column, each kind is two lines: its name and count, then its rule (a select) and that rule's value (cap, hits, or the loot to reach) */
+      .uic-da-kind .uic-da-mobctl{display:none}
+      .uic-da-kinds.caps{grid-template-columns:minmax(0,1fr)}
+      .uic-da-kinds.caps .uic-da-kind{flex-wrap:wrap;row-gap:6px;padding:6px 8px 6px 10px}
+      .uic-da-kinds.caps .uic-da-kind .uic-da-kname{flex:1 1 0}
+      .uic-da-kinds.caps .uic-da-kind .uic-da-mobctl{display:flex;flex:1 1 100%;gap:6px;min-width:0;padding-left:26px}
+      .uic-da-mobctl .uic-da-control{height:30px;padding:0 8px;font-size:13px;min-width:0}
+      .uic-da-mobrule{flex:0 0 104px;width:104px}
+      .uic-da-mobctl select.uic-da-control{padding-right:28px}
+      .uic-da-mobctl .uic-da-mobcap,.uic-da-mobctl .uic-da-mobhits,.uic-da-mobctl .uic-da-mobloot{display:none;flex:1 1 0;text-align:right}
+      .uic-da-mobctl .uic-da-mobloot{text-align:left}
+      .uic-da-kind[data-rule=cap] .uic-da-mobctl .uic-da-mobcap,.uic-da-kind[data-rule=hits] .uic-da-mobctl .uic-da-mobhits,.uic-da-kind[data-rule=loot] .uic-da-mobctl .uic-da-mobloot{display:block}
       .uic-da-kind:last-child:nth-child(odd){grid-column:1/-1}          /* an odd one out spans the row, so both edges stay aligned */
       .uic-da-none{grid-column:1/-1;padding:8px 0}
       .uic-da-check{gap:10px}
@@ -1561,7 +1640,7 @@ const VS = (() => {
       .uic-da-title{font-size:16px;font-weight:700;color:${T.t1}}
       .uic-da-link{appearance:none;-webkit-appearance:none;margin:0;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:${T.link};font:inherit;font-size:13px;font-weight:600;cursor:pointer}
       .uic-da-link:hover{background:${T.fill};color:${T.t1}}
-      .uic-da-seg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;background:${T.card};border:1px solid ${T.line};border-radius:12px}
+      .uic-da-seg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px;background:${T.card};border:1px solid ${T.line};border-radius:12px}
       .uic-da-segbtn{appearance:none;-webkit-appearance:none;margin:0;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:${T.t2};font:inherit;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap;cursor:pointer;transition:background .15s,color .15s}
       .uic-da-segbtn:hover{background:${T.fillHi};color:#fff}
       .uic-da-segbtn.on{background:${T.active};color:${T.t1};box-shadow:inset 0 0 0 1px ${T.ctl}}
@@ -1630,7 +1709,7 @@ const VS = (() => {
         .mon.uic-da-card{padding-right:104px!important}
         .uic-da-plan{width:88px;right:8px}
         .uic-da-segbtn{padding:4px 2px;font-size:12px}
-        .uic-da-body,.uic-da-drink,.uic-da-kinds.caps{grid-template-columns:minmax(0,1fr)}
+        .uic-da-drink,.uic-da-kinds.caps{grid-template-columns:minmax(0,1fr)}
         .uic-da-kind{padding-left:8px;gap:6px}
         .uic-da-kinds:not(.caps) .uic-da-kname{white-space:normal;overflow:visible;line-height:1.2;overflow-wrap:anywhere}
       }
@@ -1649,7 +1728,7 @@ const VS = (() => {
     if (host) new MutationObserver(() => { cards().forEach(decorateCard); if (!kindsEl.contains(document.activeElement)) drawKinds(); refreshBar(); schedulePlans(); ensureInfo(); keepUnderLootBar(); }).observe(host, { childList: true });
     if (hasSettings) {
       let snap = '';
-      const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'cap', 'mobCaps', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
+      const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'mobCaps', 'mobRules', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
       snap = shown();
       VS.onChange(ID, () => { const now = shown(); if (now === snap) return; snap = now; if (!bar.contains(document.activeElement)) syncControls(); });   // another tab changed it
     }
