@@ -15,7 +15,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.1.6", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.1.8", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -30,7 +30,7 @@ const VS = (() => {
   const C = window.Core;
   const MODULES = [
     { id: 'sidebar',        label: 'Sidebar',        icon: '☰',  pages: '*',                                    help: 'Your menu order, submenus, the guild\'s open dungeons, daily quests and your weekly rank.' },
-    { id: 'pets',           label: 'Pets',           icon: '🐾', pages: ['/pets.php'],                          help: 'A Feed button on each pet.' },
+    { id: 'pets',           label: 'Pets',           icon: '🐾', pages: ['/pets.php'],                          help: 'What each pet still needs to level up, the treats that cover it, and a Feed button.' },
     { id: 'dungeon-attack', label: 'Dungeon Attack', icon: '⚡', pages: ['/guild_dungeon_location.php'],        help: 'The Quick attack panel on the dungeon map. Its settings are in that panel, not here.' },
     { id: 'artisans-guild', label: 'Artisans Guild', icon: '⚒️', pages: ['/blacksmith.php', '/legendary_forge.php', '/legendary_decraft.php'], help: 'Craft, Upgrade and Decraft in one page, without reloads.' },
     { id: 'black-merchant', label: 'Black Merchant', icon: '🕯️', pages: ['/black_merchant.php'],               help: 'Same look as the Merchant rework.' },
@@ -138,7 +138,7 @@ const VS = (() => {
     VS.define(ID, {
       title: 'Sidebar', icon: '☰',
       fields: [
-        { key: 'items', type: 'orderlist', label: 'Menu items', help: 'Tick = shown. Drag the bars on the right of a row to change the order.', items: ITEMS.map(({ id, icon, label, hidden }) => ({ id, icon, label, hidden: !!hidden })) },
+        { key: 'items', type: 'orderlist', label: 'Menu items', help: 'Switch an item off to hide it. Drag the handle on the left of a row to change the order.', items: ITEMS.map(({ id, icon, label, hidden }) => ({ id, icon, label, hidden: !!hidden })) },
         { key: 'showNew', type: 'bool', label: 'Keep new game menu items', help: 'A menu entry the game adds later that is not in the list above is shown at the end.', default: true },
         { key: 'submenus', type: 'bool', label: 'Show submenus', help: 'A ▸ button on Home (the wave gates), Guild, PvP, Artisans Guild, Merchant and Classes opens their other pages.', default: true },
         { key: 'quests', type: 'bool', label: 'Daily quests under Battle Pass', help: 'A ▸ button on Battle Pass shows today\'s quests with progress. Loaded only when you open it.', default: true },
@@ -1171,7 +1171,7 @@ const VS = (() => {
   }
 
   /* -------------------------------------------------------------------- UI */
-  let bar = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, modelSel = null, modelField = null, bodyEl = null, optsEl = null, selCount = null, delayInp = null;
+  let bar = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, modelSel = null, selHead = null, modelField = null, bodyEl = null, optsEl = null, selCount = null, delayInp = null;
   const checks = {};
   const picked = () => cards().filter((c) => { const cb = c.querySelector('.uic-da-pick input'); return cb && cb.checked && !isDead(c); });
 
@@ -1187,6 +1187,7 @@ const VS = (() => {
     if (!bar) return;
     const n = picked().length;
     if (selCount) selCount.textContent = String(n);
+    if (selHead) selHead.textContent = String(n);
     attackBtn.disabled = run.on || n === 0;
     stopBtn.disabled = !run.on;
     document.querySelectorAll('.uic-da-hit').forEach((b) => { b.disabled = run.on; });
@@ -1212,7 +1213,7 @@ const VS = (() => {
     if (mode === 'hits') {
       const inp = el('input', { class: 'uic-da-control uic-da-num', type: 'number', min: '1', max: '100000', value: String(S.get('hits')), title: 'Hits per monster' });
       inp.addEventListener('change', () => { const v = Math.max(1, Math.floor(Number(inp.value) || 1)); inp.value = String(v); S.set('hits', v); });
-      bodyEl.replaceChildren(note, el('div', { class: 'uic-da-row uic-da-config' }, field('Attack', skillSel, 'Manual skill and hit count apply only in Hits mode.'), field('Hits per monster', inp)));
+      bodyEl.replaceChildren(note, el('div', { class: 'uic-da-row uic-da-config' }, field('Attack', skillSel), field('Hits per monster', inp)));
     } else if (mode === 'fixed') {
       const inp = el('input', { class: 'uic-da-control uic-da-cap', type: 'text', inputmode: 'numeric', placeholder: 'e.g. 5,000,000 or 5m', value: num(S.get('cap')) ? fmt(S.get('cap')) : '', title: 'Damage cap for every monster' });
       inp.addEventListener('change', () => { const v = num(inp.value); inp.value = v ? fmt(v) : ''; S.set('cap', v); });
@@ -1239,9 +1240,14 @@ const VS = (() => {
       refreshMobGroupCounts();
     } else bodyEl.replaceChildren(note);
   }
+  function syncMode() {
+    if (!modeSel) return;
+    const cur = modeOf();
+    modeSel.querySelectorAll('.uic-da-segbtn').forEach((b) => { const on = b.dataset.mode === cur; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); });
+  }
   function syncControls() {
     if (skillSel) skillSel.value = String(S.get('skill'));
-    if (modeSel) modeSel.value = modeOf();
+    syncMode();
     if (modelSel) modelSel.value = damageModelOf();
     if (delayInp) delayInp.value = String(S.get('delay'));
     ['autoJoin', 'staminaPotion', 'hpPotion'].forEach((k) => { if (checks[k]) checks[k].input.checked = !!S.get(k); });
@@ -1251,11 +1257,11 @@ const VS = (() => {
   function decorateCard(c) {
     if (c.dataset.uicDa) return;
     const mid = midOf(c); if (!mid) return;
-    c.dataset.uicDa = '1';
+    c.dataset.uicDa = '1'; c.classList.add('uic-da-card');
     const dead = isDead(c);
     const cb = el('input', { type: 'checkbox', title: 'Select for Attack selected' }); cb.disabled = dead;
     cb.addEventListener('change', () => { refreshBar(); refreshMobGroupCounts(); });
-    c.insertBefore(el('label', { class: 'uic-da-pick' }, cb), c.firstChild);
+    c.insertBefore(el('label', { class: 'uic-da-pick', title: 'Select for Attack selected' }, cb), c.firstChild);
     const fight = c.querySelector('a[href*="dgmid="]');
     const btn = el('button', { class: 'btn uic-da-hit', type: 'button', title: 'Attack this monster with the panel\'s skill and mode', onclick: (e) => { e.preventDefault(); attackMonsters([mid]); } }, '⚡ Hit');
     if (dead) { btn.disabled = true; c.classList.add('uic-da-dead'); }
@@ -1278,11 +1284,11 @@ const VS = (() => {
     };
     skillSel = el('select', { class: 'uic-da-control', title: 'Manual attack used only in Hits mode' }, SKILLS.map((s) => el('option', { value: String(s[0]) }, s[2] + ' · ' + s[0])));
     skillSel.addEventListener('change', () => S.set('skill', Number(skillSel.value)));
-    modeSel = el('select', { class: 'uic-da-control', title: 'Stop condition' }, MODES.map(([id, label]) => el('option', { value: id }, label)));
-    modeSel.addEventListener('change', () => { S.set('mode', modeSel.value); drawBody(); });
+    modeSel = el('div', { class: 'uic-da-seg', role: 'radiogroup', 'aria-label': 'Stop when' },
+      MODES.map(([id, label, tip]) => el('button', { class: 'uic-da-segbtn', type: 'button', role: 'radio', 'data-mode': id, title: tip, onclick: () => { S.set('mode', id); syncMode(); drawBody(); } }, label)));
     modelSel = el('select', { class: 'uic-da-control', title: 'Cube Suite PvE damage selection model' }, [el('option', { value: 'eco' }, 'Eco'), el('option', { value: 'fast' }, 'Fast')]);
     modelSel.addEventListener('change', () => S.set('damageModel', modelSel.value));
-    modelField = field('Damage model', modelSel);
+    modelField = field('Damage model', modelSel); modelField.classList.add('uic-da-model');
     bodyEl = el('div', { class: 'uic-da-body' });
     delayInp = el('input', { class: 'uic-da-control uic-da-num', type: 'number', min: '0', max: '10000', step: '50', title: 'Pause between hits (ms). The game may refuse hits that come too fast.' });
     delayInp.addEventListener('change', () => { const v = Math.max(0, Math.min(10000, Math.floor(Number(delayInp.value) || 0))); delayInp.value = String(v); S.set('delay', v); });
@@ -1293,20 +1299,23 @@ const VS = (() => {
       field('Pause (ms)', delayInp));
     optsEl = el('details', { class: 'uic-da-advanced' }, el('summary', null, 'Advanced'), advancedGrid);
     selCount = el('b', null, '0');
-    attackBtn = el('button', { class: 'btn uic-da-primary', type: 'button', onclick: () => attackMonsters(picked().map(midOf)) }, '⚡ Attack selected (', selCount, ')');
+    attackBtn = el('button', { class: 'btn uic-da-primary', type: 'button', onclick: () => attackMonsters(picked().map(midOf)) }, el('span', null, '⚡ Attack selected (', selCount, ')'));
     stopBtn = el('button', { class: 'btn uic-da-stop', type: 'button', onclick: () => { run.stop = true; run.note = 'Stopping after this hit…'; paintStatus(); } }, '■ Stop');
     statusEl = el('div', { class: 'uic-da-status', role: 'status', 'aria-live': 'polite' });
     const link = (t, fn) => el('button', { class: 'uic-da-chip', type: 'button', onclick: fn }, t);
-    bar = el('section', { class: 'panel uic-da' },
-      el('div', { class: 'uic-da-head' }, el('span', { class: 'uic-da-title' }, '⚡ Quick attack'), el('span', { class: 'uic-da-sub' }, 'Hit every monster you tick')),
-      el('div', { class: 'uic-da-row uic-da-main' }, field('Stop when', modeSel), modelField),
-      bodyEl, optsEl,
+    selHead = el('b', null, '0');
+    bar = el('section', { class: 'uic-da' },
+      el('div', { class: 'uic-da-head' }, el('span', { class: 'uic-da-title' }, '⚡ Quick attack'), el('span', { class: 'uic-da-count' }, selHead, ' selected')),
+      el('div', { class: 'uic-da-field' }, el('span', { class: 'uic-da-lbl' }, 'Stop when'), modeSel),
+      bodyEl, modelField, optsEl,
       el('div', { class: 'uic-da-actions' },
         el('div', { class: 'uic-da-go' }, attackBtn, stopBtn),
-        el('div', { class: 'uic-da-select' }, el('span', { class: 'uic-da-select-label' }, 'Select'),
+        el('div', { class: 'uic-da-select' }, el('span', { class: 'uic-da-lbl' }, 'Select'),
           link('All', () => selectWhere(() => true)), link('Not joined', () => selectWhere((c) => !isJoined(c))), link('Joined', () => selectWhere((c) => isJoined(c))), link('None', () => selectWhere(() => false)))),
       statusEl);
-    first.parentNode.insertBefore(bar, first);
+    // Same spot as the old Veyra addon: inside the Monsters panel, right under its heading (the list stays on screen).
+    const host = list[0].closest('.panel'), head = host && host.querySelector(':scope > .h');
+    if (head) head.after(bar); else if (host) host.prepend(bar); else first.parentNode.insertBefore(bar, first);
     list.forEach(decorateCard);
     syncControls(); refreshBar(); refreshMobGroupCounts();
     return true;
@@ -1315,75 +1324,83 @@ const VS = (() => {
   function css() {
     const s = el('style', { id: 'uic-da-css' });
     s.textContent = `
-      /* Same look as the Artisans / Black Merchant panels: dark card, soft borders, readable 12-13px text. */
+      /* Look of the original Veyra Quick attack: one dark box inside the Monsters panel, game blue (#2d7bff) as the only accent.
+         Spacing 4 / 8 / 12; radii 12 (box) and 8 (everything inside); two text sizes (13 and 12). */
       .uic-da,.uic-da *{box-sizing:border-box}
-      .uic-da.panel{display:flex;flex-direction:column;gap:12px;margin:0 0 14px;padding:14px;width:100%;max-width:100%;min-width:0;overflow:hidden;background:#1A1B25;border:1px solid #2B2D44;border-radius:14px;box-shadow:0 6px 18px rgba(0,0,0,.35);color:#E0E0E0;font-family:'Segoe UI',Arial,sans-serif}
-      .uic-da-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px;margin:0;padding:0 0 10px;border-bottom:1px solid #2B2D44;background:none;border-radius:0}
-      .uic-da-title{font-size:17px;font-weight:700;color:#FFD369;line-height:1.2}
-      .uic-da-sub{font-size:12px;color:#9aa0b8}
-      .uic-da-row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;min-width:0;max-width:100%}
-      .uic-da-main{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:end;gap:10px}
-      .uic-da-main>[hidden]{display:none}
-      .uic-da-config{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:10px}
-      .uic-da-field{display:flex;flex-direction:column;gap:5px;min-width:0;max-width:100%}
-      .uic-da-field>label{margin:0;font-size:12px;font-weight:600;color:#B9BBD1}
-      .uic-da-control{display:block;height:36px;width:100%;max-width:100%;min-width:0;padding:0 10px;border:1px solid #2B2D44;border-radius:9px;background:#12131A;color:#EDEFF6;font:inherit;font-size:13px;box-shadow:none}
-      select.uic-da-control{padding-right:28px}
-      .uic-da-control:hover{border-color:#3a3d5a}
-      .uic-da-control:focus{outline:2px solid #FFD369;outline-offset:1px;border-color:transparent}
-      .uic-da-num{width:100%}.uic-da-cap{width:100%;max-width:260px}
-      .uic-da-note,.uic-da-muted{font-size:12px;color:#9aa0b8}
+      .uic-da{display:flex;flex-direction:column;gap:12px;margin:8px 0 12px;padding:12px;width:100%;max-width:100%;min-width:0;background:#0f121d;border:1px solid #303a60;border-radius:12px;color:#cdd4ff;font:13px/1.4 'Segoe UI',Arial,sans-serif}
+      .uic-da [hidden]{display:none!important}
+      .uic-da-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}
+      .uic-da-title{font-size:14px;font-weight:700;color:#e8edff}
+      .uic-da-count{font-size:12px;color:#8f9bc8}
+      .uic-da-count b{color:#8aa2ff;font-weight:700}
+      .uic-da-lbl{font-size:12px;font-weight:600;color:#8f9bc8}
+      .uic-da-field{display:flex;flex-direction:column;gap:4px;min-width:0;max-width:100%}
+      .uic-da-field>label{margin:0;font-size:12px;font-weight:600;color:#8f9bc8}
+      .uic-da-seg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;background:#171c2f;border:1px solid #303a60;border-radius:12px}
+      .uic-da-segbtn{appearance:none;-webkit-appearance:none;margin:0;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:#a9b4e0;font:inherit;font-size:12px;font-weight:600;line-height:1.2;white-space:nowrap;cursor:pointer;transition:background .15s,color .15s}
+      .uic-da-segbtn:hover{background:#222844;color:#fff}
+      .uic-da-segbtn.on{background:#2d7bff;color:#fff}
+      .uic-da-segbtn:focus-visible,.uic-da-chip:focus-visible,.uic-da-control:focus-visible,.uic-da-advanced>summary:focus-visible,.uic-da-check input:focus-visible{outline:2px solid #8aa2ff;outline-offset:2px}
+      .uic-da-control{display:block;width:100%;max-width:100%;min-width:0;height:36px;padding:0 10px;border:1px solid #303a60;border-radius:8px;background:#1e2235;color:#e8edff;font:inherit;font-size:13px;box-shadow:none}
+      .uic-da-control:hover{border-color:#3c4a7a}
+      select.uic-da-control{appearance:none;-webkit-appearance:none;padding-right:30px;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M2 4l4 4 4-4' fill='none' stroke='%238f9bc8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");background-repeat:no-repeat;background-position:right 10px center;background-size:12px}
+      .uic-da-cap{max-width:260px}
+      .uic-da-note,.uic-da-muted{font-size:12px;color:#8f9bc8}
       .uic-da-note{line-height:1.4}
-      .uic-da-body{display:flex;flex-direction:column;gap:10px;min-width:0;padding:10px 12px;background:#171923;border:1px solid #2B2D44;border-radius:10px}
+      .uic-da-body{display:flex;flex-direction:column;gap:8px;min-width:0}
+      .uic-da-row,.uic-da-config{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:8px;min-width:0}
+      .uic-da-model{max-width:240px}
       .uic-da-moblist{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:8px;min-width:0}
-      .uic-da-mob{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;padding:6px 8px 6px 10px;font-size:13px;min-width:0;background:#12131A;border:1px solid #2B2D44;border-radius:9px}
-      .uic-da-mobname{display:flex;flex-direction:column;gap:2px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#EDEFF6;font-weight:600}
-      .uic-da-mobname .uic-da-muted{font-size:11px;font-weight:400}
+      .uic-da-mob{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0;padding:8px 8px 8px 12px;min-width:0;background:#171c2f;border:1px solid #303a60;border-radius:8px;font-size:13px}
+      .uic-da-mobname{display:flex;flex-direction:column;gap:2px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e8edff;font-weight:600}
+      .uic-da-mobname .uic-da-muted{font-size:12px;font-weight:400}
       .uic-da-group-count{white-space:nowrap}
-      .uic-da-mobcap{width:110px;max-width:45%;flex:0 1 110px;min-width:0;height:32px;text-align:right}
-      .uic-da-advanced{border:1px solid #2B2D44;border-radius:10px;background:#171923;padding:0}
-      .uic-da-advanced>summary{display:flex;align-items:center;gap:8px;padding:9px 12px;font-size:13px;font-weight:600;color:#B9BBD1;cursor:pointer;user-select:none;list-style:none}
+      .uic-da-mobcap{width:112px;max-width:45%;flex:0 1 112px;height:32px;text-align:right}
+      .uic-da-advanced{margin:0}
+      .uic-da-advanced>summary{display:inline-flex;align-items:center;gap:4px;padding:4px 0;font-size:12px;font-weight:600;color:#8f9bc8;cursor:pointer;user-select:none;list-style:none}
       .uic-da-advanced>summary::-webkit-details-marker{display:none}
       .uic-da-advanced>summary::before{content:'›';display:inline-block;font-size:16px;line-height:1;transition:transform .15s}
       .uic-da-advanced[open]>summary::before{transform:rotate(90deg)}
-      .uic-da-advanced>summary:hover{color:#EDEFF6}
-      .uic-da-advanced-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));align-items:stretch;gap:8px;padding:0 12px 12px}
-      .uic-da-advanced-grid .uic-da-field{justify-content:center;padding:6px 10px;background:#12131A;border:1px solid #2B2D44;border-radius:9px}
+      .uic-da-advanced>summary:hover{color:#e8edff}
+      .uic-da-advanced-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));align-items:stretch;gap:8px;padding-top:8px}
+      .uic-da-advanced-grid .uic-da-field{justify-content:center;padding:8px 12px;background:#171c2f;border:1px solid #303a60;border-radius:8px}
       .uic-da-advanced-grid .uic-da-control{height:32px}
-      .uic-da-check{display:flex;flex-direction:row-reverse;align-items:center;justify-content:space-between;gap:12px;min-height:40px;margin:0;padding:6px 10px;font-size:13px;color:#d7dbf0;cursor:pointer;min-width:0;background:#12131A;border:1px solid #2B2D44;border-radius:9px}
-      .uic-da-check:hover{border-color:#3a3d5a}
-      .uic-da-check input{appearance:none;-webkit-appearance:none;position:relative;flex:0 0 auto;width:36px;height:20px;margin:0;border-radius:999px;background:#2B2D44;cursor:pointer;transition:background .15s}
-      .uic-da-check input::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#B9BBD1;transition:transform .15s,background .15s}
-      .uic-da-check input:checked{background:#8a692f}
-      .uic-da-check input:checked::after{transform:translateX(16px);background:#FFE08A}
-      .uic-da-check input:focus-visible{outline:2px solid #FFD369;outline-offset:2px}
-      .uic-da-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding-top:12px;border-top:1px solid #2B2D44}
-      .uic-da-go{display:flex;gap:8px;flex:1 1 auto;min-width:0}
-      .uic-da .btn.uic-da-primary,.uic-da .btn.uic-da-stop{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;margin:0;padding:0 16px;border-radius:9px;font:inherit;font-size:13px;font-weight:700;cursor:pointer;transition:filter .15s,background .15s}
-      .uic-da .btn.uic-da-primary{flex:1 1 auto;min-width:160px;border:1px solid #FFD369;background:#FFD369;color:#241a00}
-      .uic-da .btn.uic-da-primary:hover:not(:disabled){filter:brightness(1.08);background:#FFD369}
-      .uic-da .btn.uic-da-stop{flex:0 0 auto;border:1px solid #6b2f3b;background:#3a1f26;color:#ffb3bf}
-      .uic-da .btn.uic-da-stop:hover:not(:disabled){background:#4a2630}
-      .uic-da button:disabled{opacity:.4;cursor:not-allowed}
-      .uic-da-select{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-      .uic-da-select-label{font-size:12px;color:#9aa0b8;margin-right:2px}
-      .uic-da-chip{appearance:none;margin:0;padding:6px 12px;border:1px solid #2B2D44;border-radius:999px;background:#171923;color:#B9BBD1;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:color .15s,border-color .15s}
-      .uic-da-chip:hover{color:#fff;border-color:#FFD369}
-      .uic-da-status{display:flex;align-items:center;min-height:38px;padding:8px 12px;font-size:13px;line-height:1.4;color:#cfd8f6;background:#12131A;border:1px solid #2B2D44;border-left:3px solid #6ea8ff;border-radius:9px;overflow-wrap:anywhere}
+      .uic-da-check{display:flex;flex-direction:row-reverse;align-items:center;justify-content:space-between;gap:12px;min-height:40px;margin:0;padding:8px 12px;min-width:0;background:#171c2f;border:1px solid #303a60;border-radius:8px;font-size:13px;color:#cdd4ff;cursor:pointer}
+      .uic-da-check:hover{border-color:#3c4a7a}
+      .uic-da-check input{appearance:none;-webkit-appearance:none;position:relative;flex:0 0 auto;width:36px;height:20px;margin:0;border-radius:999px;background:#303a60;cursor:pointer;transition:background .15s}
+      .uic-da-check input::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#a9b4e0;transition:transform .15s,background .15s}
+      .uic-da-check input:checked{background:#2d7bff}
+      .uic-da-check input:checked::after{transform:translateX(16px);background:#fff}
+      .uic-da-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding-top:12px;border-top:1px solid #303a60}
+      .uic-da-go{display:flex;gap:8px;flex:1 1 240px;min-width:0}
+      .uic-da .btn.uic-da-primary,.uic-da .btn.uic-da-stop{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;margin:0;padding:0 16px;border-radius:8px;font:inherit;font-size:13px;font-weight:600;line-height:1;cursor:pointer;transition:background .15s,border-color .15s}
+      .uic-da .btn.uic-da-primary{flex:1 1 auto;min-width:160px;border:1px solid #2d7bff;background:#2d7bff;color:#fff}
+      .uic-da .btn.uic-da-primary:hover:not(:disabled){background:#3b86ff;border-color:#3b86ff}
+      .uic-da .btn.uic-da-stop{flex:0 0 auto;border:1px solid #6b2f3b;background:transparent;color:#ffb3bf}
+      .uic-da .btn.uic-da-stop:hover:not(:disabled){background:#3a1f26}
+      .uic-da .btn:disabled{cursor:not-allowed;background:#1e2235;border-color:#303a60;color:#7f8bb8}
+      .uic-da-select{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+      .uic-da-select .uic-da-lbl{margin-right:4px}
+      .uic-da-chip{appearance:none;-webkit-appearance:none;margin:0;min-height:32px;padding:4px 12px;border:1px solid #303a60;border-radius:8px;background:#1e2235;color:#cdd4ff;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s}
+      .uic-da-chip:hover{background:#262b46;border-color:#3c4a7a;color:#fff}
+      .uic-da-status{display:flex;align-items:center;min-height:36px;padding:8px 12px;font-size:13px;line-height:1.4;color:#8aa2ff;background:#12162a;border:1px solid #303a60;border-radius:8px;overflow-wrap:anywhere}
       .uic-da-status:empty{display:none}
-      .uic-da-status.ok{color:#9fd5b0;border-left-color:#4cc27a}
-      .uic-da-status.bad{color:#f4a3ae;border-left-color:#e0566c}
-      .uic-da-pick{display:flex;align-items:flex-start;padding:2px 8px 0 0}
-      .uic-da-pick input{width:18px;height:18px;cursor:pointer;accent-color:#FFD369}
-      .btn.uic-da-hit{padding:5px 12px;margin-left:8px;font-size:12px;font-weight:700;vertical-align:middle;border-radius:8px}
+      .uic-da-status.ok{color:#9fd5b0;border-color:#2f6b47}
+      .uic-da-status.bad{color:#f4a3ae;border-color:#6b2f3b}
+      /* one tick box per monster, vertically centred in the card's left gutter whatever layout the card has */
+      .mon.uic-da-card{position:relative;padding-left:44px}
+      .uic-da-pick{position:absolute;left:6px;top:50%;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;width:32px;height:32px;margin:0;padding:0;cursor:pointer}
+      .uic-da-pick input{width:20px;height:20px;margin:0;cursor:pointer;accent-color:#2d7bff}
+      .btn.uic-da-hit{margin-left:8px;padding:6px 12px;white-space:nowrap;font-size:13px;font-weight:600;line-height:1.2;vertical-align:middle;border-radius:8px;background:#1e2235;border:1px solid #2d7bff;color:#8aa2ff;cursor:pointer}
+      .btn.uic-da-hit:hover:not(:disabled){background:#2d7bff;color:#fff}
+      .btn.uic-da-hit:disabled{border-color:#303a60;color:#7f8bb8;cursor:not-allowed}
       .mon.uic-da-dead{opacity:.55}
       @media(max-width:600px){
-        .uic-da.panel{padding:12px;gap:10px}
-        .uic-da-main,.uic-da-config{grid-template-columns:1fr}
-        .uic-da-moblist{grid-template-columns:1fr}
-        .uic-da-advanced-grid{grid-template-columns:1fr}
-        .uic-da-go{flex:1 1 100%}
-        .uic-da-select{flex:1 1 100%}
+        .uic-da-seg{grid-template-columns:repeat(3,minmax(0,1fr))}
+        .uic-da-row,.uic-da-config,.uic-da-moblist,.uic-da-advanced-grid{grid-template-columns:1fr}
+        .uic-da-go,.uic-da-select{flex:1 1 100%}
+        .uic-da-model{max-width:none}
+        .btn.uic-da-hit{margin:8px 0 0}
       }
     `;
     (document.head || document.documentElement).appendChild(s);
