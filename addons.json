@@ -75,7 +75,7 @@
     {
       "id": "visuals-addition",
       "name": "Visuals",
-      "version": "2.1.6",
+      "version": "2.1.8",
       "url": "addons/visuals-addition.js",
       "button": false
     }
