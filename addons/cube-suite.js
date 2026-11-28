@@ -23,6 +23,14 @@
  * v3.4.2: Fast Run now parses PvP match cards while a node is on cooldown, so a fully cleared dungeon is detected and the mode
  * switches back to Normal automatically (before, a cooled-down node never got allCleared and the reset never fired).
  * ========================================================================== */
+/* v3.9.1: the Shadow army popup reads "Cube opening" then +5 min, +10 min ... per match; a PvE scan still running when the Cube changed no longer writes its old node / mob state into the new Cube (it is dropped and the next tick rescans).
+ * v3.9.0: PvP is FFA from the start of every Cube (join cap 40 from the first scan, no capped phase and no 4 PM step), and the nine Shadow army scheduled nukes are due
+ * every 5 minutes counted from the Cube's OPENING instead of at fixed server times: match n is due n x 5 min after the Cube first shows on the dungeon list (+5 ... +45),
+ * each one still waiting for the previous match on its node. The game page gives no opening time, so it is the first sighting of the Cube id (stored per Cube, never moved;
+ * the log says when a Cube was only seen late, e.g. it was already open when this script started). The schedule no longer needs the server clock, schedule keys are now
+ * "<node>:+<minutes>" (was "<node>:h<hour>:m<minute>"), and a one-shot timer wakes the loop at the next due time.
+ * (the v3.5.x notes below describe the old capped / 4 PM FFA behaviour, kept for history)
+ */
 /* v3.5.3: FFA counts as opened for a Cube only when its own 4 PM was seen after its capped phase, or when it already holds more than 6 matches (was 3.5.2: any Cube
  * seen after 4 PM, so a Cube born at 23:00 made 18 joins before its first 4 PM instead of 6).
  * v3.5.2: the Normal-mode join cap no longer falls back to 6 at server midnight once FFA (4PM) has opened for this Cube: it stays 40 until a new Cube starts
@@ -69,7 +77,7 @@
  * v3.5.4: new capability cube.master.set(bool) so the Automator can switch Cube Suite's automation on / off (status().master already reported it, nothing could set it).
  * NOTE: addons.json must NOT give cube-suite a "match": this is a service that runs on any page. With a match Core skips it everywhere else and no cube.* capability exists there. */
 Core.module({
-  id: 'cube-suite', name: 'Cube Suite', icon: '🧊', version: '3.8.0',
+  id: 'cube-suite', name: 'Cube Suite', icon: '🧊', version: '3.9.1',
   provides: (api) => api && api.status ? {
     'cube.status':         { fn: api.status,    doc: 'what Cube Suite is doing (shared across tabs)', returns: '{ ok, mode, master, background, follow, running, instanceId, cleared, fastTargets }' },
     'cube.mode.set':       { fn: api.setMode,   doc: "switch Fast Run / Normal", args: "'fast' | 'normal'" },
@@ -228,8 +236,7 @@ Core.module({
   const PVP_NODE_PRIORITY     = [7, 8];
   const PVP_NODE_TITLES = { 7: 'Ring Ward', 8: 'Duel Heart' };
   const PVP_SCHEDULE = [
-    { hour: 0,  minute: 0, limit: 6,  label: 'capped' }, // from midnight — capped at 6
-    { hour: 16, minute: 0, limit: 40, label: 'ffa' },    // from 4PM server time — FFA opens, cap raises to 40
+    { hour: 0,  minute: 0, limit: 40, label: 'ffa' },    // FFA from the start of every Cube: the join cap is 40 from the first scan (no capped phase, no 4 PM)
   ];
   const PVP_SCAN_INTERVAL_MS  = 60_000;
   const PVP_FAST_INTERVAL_MS  = 1_000;   // Fast Run scan interval
@@ -260,17 +267,21 @@ Core.module({
   const SA_DAMAGE_POLL_MS = 1_200;    // interval between damage confirmation polls
   const SA_DAMAGE_TRIES   = 4;        // max polls waiting for damage to register
 
+  // Shadow army nukes are due every SA_STEP_MIN minutes counted from the moment the Cube was detected as open (CUBE_OPENED_KEY below), not at fixed server clock times:
+  // match n is due n * 5 minutes after the opening (+5, +10 ... +45), in this order, each one waiting for the one before it on the same node.
+  const SA_STEP_MIN = 5;
   const SA_SCHEDULE = [
-    { nodeId: 5,  hour: 1, minute: 0, matchNo: 1, mode: 'fastrun' }, // Stage 1, Match 1 (1:00 AM)
-    { nodeId: 5,  hour: 2, minute: 0, matchNo: 2, mode: 'fastrun' }, // Stage 1, Match 2 (2:00 AM)
-    { nodeId: 5,  hour: 3, minute: 0, matchNo: 3, mode: 'fastrun' }, // Stage 1, Match 3 (3:00 AM)
-    { nodeId: 5,  hour: 4, minute: 0, matchNo: 4, mode: 'fastrun' }, // Stage 1, Match 4 (4:00 AM)
-    { nodeId: 6,  hour: 5, minute: 0, matchNo: 1, mode: 'fastrun' }, // Stage 2, Match 1 (5:00 AM)
-    { nodeId: 6,  hour: 6, minute: 0, matchNo: 2, mode: 'fastrun' }, // Stage 2, Match 2 (6:00 AM)
-    { nodeId: 6,  hour: 7, minute: 0, matchNo: 3, mode: 'fastrun' }, // Stage 2, Match 3 (7:00 AM)
-    { nodeId: 6,  hour: 8, minute: 0, matchNo: 4, mode: 'fastrun' }, // Stage 2, Match 4 (8:00 AM)
-    { nodeId: 11, hour: 9, minute: 0, matchNo: 1, mode: 'fastrun' }, // Stage 3, Final Match (9:00 AM)
-  ];
+    { nodeId: 5,  matchNo: 1, mode: 'fastrun' }, // Stage 1, Match 1
+    { nodeId: 5,  matchNo: 2, mode: 'fastrun' }, // Stage 1, Match 2
+    { nodeId: 5,  matchNo: 3, mode: 'fastrun' }, // Stage 1, Match 3
+    { nodeId: 5,  matchNo: 4, mode: 'fastrun' }, // Stage 1, Match 4
+    { nodeId: 6,  matchNo: 1, mode: 'fastrun' }, // Stage 2, Match 1
+    { nodeId: 6,  matchNo: 2, mode: 'fastrun' }, // Stage 2, Match 2
+    { nodeId: 6,  matchNo: 3, mode: 'fastrun' }, // Stage 2, Match 3
+    { nodeId: 6,  matchNo: 4, mode: 'fastrun' }, // Stage 2, Match 4
+    { nodeId: 11, matchNo: 1, mode: 'fastrun' }, // Stage 3, Final Match
+  ].map((e, i) => ({ ...e, offsetMin: (i + 1) * SA_STEP_MIN }));
+  const saSchedKey = (e) => `${e.nodeId}:+${e.offsetMin}`;   // stable for a Cube (a clock-time key would move with the server-clock estimate)
 
   const SA_SCHED_NUKE_KEY    = 'autocube_sa_sched_nuke_v1';
   const SA_SCHED_HANDLED_KEY = 'autocube_sa_sched_handled_v1';
@@ -279,7 +290,7 @@ Core.module({
     const prevByKey = new Map();
     const lastKeyForNode = new Map();
     for (const e of SA_SCHEDULE) {
-      const key = `${e.nodeId}:h${e.hour}:m${e.minute ?? 0}`;
+      const key = saSchedKey(e);
       if (lastKeyForNode.has(e.nodeId)) prevByKey.set(key, lastKeyForNode.get(e.nodeId));
       lastKeyForNode.set(e.nodeId, key);
     }
@@ -478,8 +489,20 @@ Core.module({
 
   let dsWakeCancels = [], dsWakeKey = '';
   function dsDisarmScheduleWakeups() { dsWakeCancels.forEach(c => c()); dsWakeCancels = []; dsWakeKey = ''; }
+  // The next Shadow army nuke is due a set time after the Cube opened (not at a clock time), so it gets its own one-shot timer, re-aimed on every call (every tick).
+  let dsSaWakeTimer = 0, dsSaWakeAt = 0;
+  function dsArmSaDueWake() {
+    const iid = currentInstanceId, at = iid ? dsOpenedAt(iid) : null;
+    let next = 0;
+    if (at) { const handled = new Set(saLoadSchedHandled(iid).keys); for (const e of SA_SCHEDULE) { const due = at + e.offsetMin * 60_000; if (due > Date.now() && !handled.has(saSchedKey(e))) { next = due; break; } } }
+    if (next === dsSaWakeAt) return;
+    clearTimeout(dsSaWakeTimer); dsSaWakeTimer = 0; dsSaWakeAt = next;
+    if (!next) return;
+    dsSaWakeTimer = setTimeout(() => { dsSaWakeTimer = 0; dsSaWakeAt = 0; addLog('sys', 'info', 'A Shadow army nuke is due - checking schedules now'); dsRestartLoop(); }, Math.max(0, next - Date.now()) + 500);
+  }
   function dsArmScheduleWakeups() {
-    const secs = new Set([...SA_SCHEDULE, ...PVP_SCHEDULE].map(dsScheduleEntrySeconds));
+    dsArmSaDueWake();
+    const secs = new Set(PVP_SCHEDULE.map(dsScheduleEntrySeconds));
     // FIX (b): PvE scheduled-cap breakpoints (active profile) wake the loop too, not just SA/PvP ones
     try {
       for (const list of Object.values(pveGetProfile().nodeSchedules || {}))
@@ -604,35 +627,36 @@ Core.module({
     catch (_) { return null; }                                       // the nodes are a bonus: never lose the rest of the status over them
   }
   /* PvP and Shadow army as data (status().view), for the Automator's Overview:
-   *   { pvp: { joined, cap, ffa }, schedClear, ffaProgress, sa: [{ node, read, locked, matches: [{ no, hour, minute, state }] }] }
-   *   state: fought | missed | live | overdue | upcoming | unknown.   ffaProgress: 0 = before the first slot, 1 = at slot 1 ... 9 = at slot 9, 10 = end of day (null = server time unknown)
+   *   { pvp: { joined, cap, ffa }, schedClear, ffaProgress, sa: [{ node, read, locked, matches: [{ no, offsetMin, hour, minute, state }] }] }
+   *   state: fought | missed | live | overdue | upcoming | unknown.   ffaProgress: 0 = before the first slot, 1 = at slot 1 ... 9 = at slot 9, 10 = 5 min after the last (null = Cube opening not known yet)
    * null until PvP has been scanned once for this Cube ("not read yet" is then true, and the Automator says so). */
   function dsBuildView(iid) {
     try {
       if (!iid || !pvpHasScanned) return null;
-      const entry = pvpGetEffectiveScheduleEntry(), now = saNowSeconds();
+      const entry = pvpGetEffectiveScheduleEntry();
       const fought = new Set(saLoadParticipated(iid).keys), handled = new Set(saLoadSchedHandled(iid).keys);
+      const elapsed = saElapsedSec(iid);
       const sa = SA_TARGET_NODES.map(nodeId => {
         const st = saNodeStats[nodeId], locked = saLockedNodesLogged.has(nodeId);
         const matches = SA_SCHEDULE.filter(e => e.nodeId === nodeId).map(e => {
-          const slot = dsScheduleEntrySeconds(e);
           let state;
           if (fought.has(`${nodeId}:${e.matchNo}`))                                                 state = 'fought';
           else if (st && st.activeFightNo === e.matchNo)                                            state = 'live';
-          else if (handled.has(`${nodeId}:h${e.hour}:m${e.minute ?? 0}`) || (st && st.allCleared))  state = 'missed';   // over (cleared by someone, or handled by the schedule) and not one of ours
-          else if (now == null)                                                                     state = 'unknown';
-          else if (now < slot)                                                                      state = 'upcoming';
+          else if (handled.has(saSchedKey(e)) || (st && st.allCleared))                              state = 'missed';   // over (cleared by someone, or handled by the schedule) and not one of ours
+          else if (elapsed == null)                                                                 state = 'unknown';
+          else if (elapsed < e.offsetMin * 60)                                                      state = 'upcoming';
           else                                                                                      state = 'overdue';
-          return { no: e.matchNo, hour: e.hour, minute: e.minute ?? 0, state };
+          const t = saDueParts(iid, e);                                                             // server clock time the match is due (hour may pass 24 after midnight), for display and sorting
+          return { no: e.matchNo, offsetMin: e.offsetMin, hour: t.hour, minute: t.minute, state };
         });
         return { node: nodeId, read: !!st && !st.scanning, locked, matches };
       });
       let ffaProgress = null;
-      if (now != null) {
-        const slots = SA_SCHEDULE.map(e => dsScheduleEntrySeconds(e) / 60).sort((a, b) => a - b), m = now / 60, n = slots.length;
-        if (m < slots[0]) ffaProgress = m / slots[0];
-        else if (m >= slots[n - 1]) ffaProgress = n + Math.min(1, (m - slots[n - 1]) / (1440 - slots[n - 1]));
-        else { let i = 0; while (i < n - 1 && m >= slots[i + 1]) i++; ffaProgress = (i + 1) + (m - slots[i]) / (slots[i + 1] - slots[i]); }
+      if (elapsed != null) {
+        const slots = SA_SCHEDULE.map(e => e.offsetMin * 60), n = slots.length;
+        if (elapsed < slots[0]) ffaProgress = elapsed / slots[0];
+        else if (elapsed >= slots[n - 1]) ffaProgress = n + Math.min(1, (elapsed - slots[n - 1]) / (SA_STEP_MIN * 60));
+        else { let i = 0; while (i < n - 1 && elapsed >= slots[i + 1]) i++; ffaProgress = (i + 1) + (elapsed - slots[i]) / (slots[i + 1] - slots[i]); }
         ffaProgress = Math.round(ffaProgress * 100) / 100;                                        // two decimals: the status is rewritten only when this changes (about every 30 s)
       }
       return { pvp: { joined: pvpLiveJoinCount, cap: entry?.limit ?? 6, ffa: entry?.label === 'ffa' }, schedClear: !!saScheduledNukeEnabled, ffaProgress, sa };
@@ -846,18 +870,32 @@ Core.module({
     return active;
   }
 
-  function saGetDueScheduledItems(localSeconds, instanceId) {
-    if (localSeconds == null) return [];
+  // Seconds since the Cube was detected as open (null until it is known). The Shadow army schedule runs on this, so it does not depend on the server clock at all.
+  function saElapsedSec(instanceId) { const at = dsOpenedAt(instanceId); return at ? (Date.now() - at) / 1000 : null; }
+  // Server clock time a match is due, as { hour, minute } (hour keeps counting past 24 after midnight so a list stays in order). Only for display: falls back to this device's clock.
+  function saDueParts(instanceId, e) {
+    const at = dsOpenedAt(instanceId);
+    if (!at) return { hour: Math.floor(e.offsetMin / 60), minute: e.offsetMin % 60 };
+    const dueMs = at + e.offsetMin * 60_000, tod = saNowSeconds();
+    let sec;
+    if (tod != null) { const openTod = (((tod + (at - Date.now()) / 1000) % 86400) + 86400) % 86400; sec = openTod + e.offsetMin * 60; }
+    else { const d = new Date(dueMs); sec = d.getHours() * 3600 + d.getMinutes() * 60; }
+    return { hour: Math.floor(sec / 3600), minute: Math.floor((sec % 3600) / 60) };
+  }
+
+  function saGetDueScheduledItems(_unused, instanceId) {
+    const elapsed = saElapsedSec(instanceId);
+    if (elapsed == null) return [];
     const handled = new Set(saLoadSchedHandled(instanceId).keys);
 
     return SA_SCHEDULE
       .map(e => ({
       ...e,
       mode: e.mode === 'ordinary' ? 'ordinary' : 'fastrun', // data-driven, defaults preserve old nuke-everything behavior
-      key: `${e.nodeId}:h${e.hour}:m${e.minute ?? 0}`,
+      key: saSchedKey(e),
     }))
       .filter(e => !handled.has(e.key))
-      .filter(e => localSeconds >= dsScheduleEntrySeconds(e))
+      .filter(e => elapsed >= e.offsetMin * 60)
       .filter(e => {
       const prevKey = SA_SCHED_PREV_KEY.get(e.key);
       return prevKey == null || handled.has(prevKey);
@@ -1072,6 +1110,19 @@ Core.module({
     return ids;
   }
 
+  // When did each Cube open? The game page gives no opening time, so it is the moment the dungeon list FIRST shows that Cube id (the engine reads the list every loop).
+  // Stored per Cube id (newest 8 kept, shared by every tab) and never moved afterwards: the Shadow army schedule is counted from it.
+  // A Cube that was already open when this script first ran is only seen late, so its schedule starts late too (the log says so).
+  const CUBE_OPENED_KEY = 'ds_cube_opened_v1';
+  function dsOpenedMap() { try { const m = JSON.parse(localStorage.getItem(CUBE_OPENED_KEY)); return m && typeof m === 'object' && !Array.isArray(m) ? m : {}; } catch { return {}; } }
+  function dsOpenedAt(id) { const t = Number(dsOpenedMap()[String(id ?? '')]); return Number.isFinite(t) && t > 0 ? t : null; }
+  function dsNoteOpenCubes(ids) {
+    const first = localStorage.getItem(CUBE_OPENED_KEY) === null, map = dsOpenedMap(), now = Date.now(), added = [];
+    for (const id of ids) if (!(Number(map[id]) > 0)) { map[id] = now; added.push(id); }
+    if (!added.length) return;
+    dsSafeSetItem(CUBE_OPENED_KEY, JSON.stringify(Object.fromEntries(Object.entries(map).sort((x, y) => y[1] - x[1]).slice(0, 8))));
+    added.forEach(id => addLog('sys', 'info', `Cube #${id} seen open${first ? ' for the first time (it may have opened earlier)' : ''}: Shadow army nukes are due every ${SA_STEP_MIN} min from now`));
+  }
   let dsOpenCache = { at: 0, ids: null };      // the last GOOD read of the dungeon list
   let dsPinMiss = 0;                           // fresh reads in a row where the pinned Cube was not open any more
   async function dsOpenCubeIds(maxAgeMs) {     // ids of the open Cubes, or null when the list could not be read (never cached)
@@ -1081,7 +1132,7 @@ Core.module({
       const res = await fetch(DUNGEONS_URL, { credentials: 'same-origin', cache: 'no-store' });
       if (res.ok) ids = extractCubeInstanceIds(await res.text());
     } catch { /* network hiccup: unknown, not "closed" */ }
-    if (ids) dsOpenCache = { at: Date.now(), ids };
+    if (ids) { dsOpenCache = { at: Date.now(), ids }; try { dsNoteOpenCubes(ids); } catch (_) { /* the opening time is a bonus: never lose the list over it */ } }
     return ids;
   }
 
@@ -3107,7 +3158,7 @@ Core.module({
 
       const tickSeconds = saNowSeconds();
       const schedOwnedNodes = new Set();
-      if (saScheduledNukeEnabled && masterEnabled && !dsIsFastMode() && tickSeconds != null) {
+      if (saScheduledNukeEnabled && masterEnabled && !dsIsFastMode() && saElapsedSec(instanceId) != null) {
         const preSeconds = tickSeconds;
         for (const item of saGetDueScheduledItems(preSeconds, instanceId)) {
           schedOwnedNodes.add(item.nodeId);
@@ -3144,7 +3195,7 @@ Core.module({
       }
       saAllClearedForNow = saComputeAllCleared();
 
-      if (saScheduledNukeEnabled && masterEnabled && !dsIsFastMode() && tickSeconds != null) {
+      if (saScheduledNukeEnabled && masterEnabled && !dsIsFastMode() && saElapsedSec(instanceId) != null) {
         const liveSeconds = tickSeconds;
         const due = saGetDueScheduledItems(liveSeconds, instanceId);
         if (due.length) {
@@ -4126,13 +4177,14 @@ Core.module({
   async function pveTick(instanceId) {
     if (pveBusy) return;
     pveBusy = true;
+    const gen = dsInstanceGen;
     pveStaminaWaiting = false;
     pveLoadMobStateForInstance(instanceId);
     try {
       const profile = pveGetProfile();
       const available = await pveGetAvailableNodes(instanceId);
       for (const nodeId of PVE_TARGET_NODES) {
-        if (!dsTabIsMain) break;   // FIX (c)
+        if (!dsTabIsMain || gen !== dsInstanceGen) break;   // FIX (c); and stop scanning a Cube that is no longer the current one
         const isAvailable = available.has(nodeId);
         pveLogNodeLockTransition(nodeId, isAvailable);
         pveNodeStats[nodeId] = { ...(pveNodeStats[nodeId] || {}), locked: !isAvailable, scanning: false };
@@ -4158,7 +4210,16 @@ Core.module({
         }
       }
     } catch (err) { pveWarn(`Tick error: ${err.message}`); }
-    finally { pveBusy = false; }
+    finally {
+      pveBusy = false;
+      if (gen !== dsInstanceGen) {   // the Cube changed while this scan was running (it is detached): what it wrote belongs to the OLD Cube, so drop it; the next tick rescans the new one
+        for (const k of Object.keys(pveNodeStats))          delete pveNodeStats[k];
+        for (const k of Object.keys(pveDiscoveredMobsByNode)) delete pveDiscoveredMobsByNode[k];
+        for (const k of Object.keys(pveDeadMobsByNode))    delete pveDeadMobsByNode[k];
+        for (const k of Object.keys(pveDeadNamesByNode))   delete pveDeadNamesByNode[k];
+        refreshUI();
+      }
+    }
   }
 
   async function pveReadOnlyScan(instanceId) {
@@ -4251,7 +4312,9 @@ Core.module({
     refreshUI();
   }
 
+  let dsInstanceGen = 0;                      // bumps whenever the Cube changes: a scan that was started for the old Cube can tell it is stale
   function dsResetInstanceState() {            // everything that belongs to one particular Cube (a new Cube started, or the old one is gone)
+    dsInstanceGen++;
     pvpLiveJoinCount     = 0;
     pvpHasScanned        = false;
     for (const k of Object.keys(pvpCooldownByNode)) delete pvpCooldownByNode[k];
@@ -4414,16 +4477,14 @@ Core.module({
     return `${h}:${String(minute).padStart(2, '0')} ${ampm}`;
   }
 
+  // `now` = seconds since the Cube opened; the matches are due at +5, +10 ... +45 minutes.
   function getFfaProgress(now, handledKeys = new Set()) {
     if (now == null) return 0;
 
-    const times = SA_SCHEDULE.map(dsScheduleEntrySeconds);
-    const lastItem  = SA_SCHEDULE[SA_SCHEDULE.length - 1];
-    const lastKey   = `${lastItem.nodeId}:h${lastItem.hour}:m${lastItem.minute ?? 0}`;
+    const times = SA_SCHEDULE.map(e => e.offsetMin * 60);
+    const lastKey = saSchedKey(SA_SCHEDULE[SA_SCHEDULE.length - 1]);
 
-    const preAnchor = times[0] - 3600;
-    if (now < preAnchor) return 0;
-    if (now < times[0])  return (now - preAnchor) / 3600;
+    if (now < times[0]) return now / times[0];
 
     for (let i = 1; i < times.length; i++) {
       if (now < times[i]) {
@@ -4436,12 +4497,12 @@ Core.module({
   }
 
   function getFfaState(instanceId) {
-    const now = saNowSeconds();
+    const now = saElapsedSec(instanceId);
     if (now === null) return null;
-    const times = SA_SCHEDULE.map(dsScheduleEntrySeconds);
+    const times = SA_SCHEDULE.map(e => e.offsetMin * 60);
     let nextIndex = times.findIndex(t => now < t);
     let tomorrow = false;
-    if (nextIndex === -1) { nextIndex = 0; tomorrow = true; }
+    if (nextIndex === -1) { nextIndex = 0; tomorrow = true; }   // every slot is behind us
     const handledKeys = new Set(instanceId ? saLoadSchedHandled(instanceId).keys : []);
     return { now, nextIndex, tomorrow, handledKeys, progress: getFfaProgress(now, handledKeys) };
   }
@@ -4478,15 +4539,15 @@ Core.module({
     const st = getFfaState(currentInstanceId);
 
     const rowsHtml = !st
-    ? `<p style="--ffa-progress:${st ? st.progress : 0};">Server time not yet known — wait for first SA scan.</p>`
+    ? `<p style="--ffa-progress:${st ? st.progress : 0};">Cube opening not detected yet — it is taken from the dungeon list.</p>`
     : [
       `<div class="ds-ffa-row before">
             <span class="ds-ffa-time"> </span>
-            <span class="ds-ffa-node">Before</span>
+            <span class="ds-ffa-node">Cube opening</span>
             <span class="ds-ffa-status">start</span>
           </div>`,
       ...SA_SCHEDULE.map((item, idx) => {
-        const key = `${item.nodeId}:h${item.hour}:m${item.minute ?? 0}`;
+        const key = saSchedKey(item), when = saDueParts(currentInstanceId, item);
         const rowPos = idx + 1;
         const label = item.nodeId === 11
         ? `Node 11 · Final`   // FIX: no " · Nuke" / " · Hit" suffix
@@ -4504,7 +4565,7 @@ Core.module({
 
         return `
               <div class="ds-ffa-row ${cls}">
-                <span class="ds-ffa-time">${formatFfaHour(item.hour, item.minute ?? 0)}</span>
+                <span class="ds-ffa-time" title="${formatFfaHour(when.hour % 24, when.minute)} server time">+${item.offsetMin} min</span>
                 <span class="ds-ffa-node">${label}</span>
                 <span class="ds-ffa-status">${status}</span>
               </div>`;
@@ -4518,7 +4579,7 @@ Core.module({
 
     el.innerHTML = `
       <div class="ds-ffa-head">
-        <div class="ds-ffa-title">FFA schedule - Server time</div>
+        <div class="ds-ffa-title">Shadow army nukes - ${SA_STEP_MIN} min apart from Cube opening</div>
         <button class="ds-ffa-close" type="button">×</button>
       </div>
       <div class="ds-ffa-timeline" style="--ffa-progress:${st ? st.progress : 0};">
