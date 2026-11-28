@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.21',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.22',
   // Offered to other addons through Core capabilities (guides/CAPABILITIES.md):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.15.21';
+const ID = 'automator', VERSION = '1.15.22';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -5397,7 +5397,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 .ma-lh-n .ma-link{padding:0 2px;font-size:11px}
 .ma-cinfo{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:3px 3px 5px}.ma-cinfo>b{flex:0 0 32px;font:800 10.5px Arial,sans-serif;letter-spacing:.04em;text-transform:uppercase;color:#7c88ad}
 .ma-ed-f{display:flex;gap:10px;margin:6px 0 8px}.ma-ed-f>.ma-opt{flex:1 1 0;gap:4px}.ma-ed-f .ma-opt-l{font-size:11px;font-weight:600;letter-spacing:0;text-transform:none;color:#c3cdef}.ma-ed-f .ma-in{height:30px;font-size:12px}
-.ma-ed-n{margin:-2px 1px 8px;min-height:15px;color:#7c88ad}.ma-pvg{grid-column:1/-1;padding:8px 10px 3px;background:#0d1322;border:1px solid rgba(255,255,255,.06);border-radius:14px}.ma-pvg-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:6px}.ma-pvg-h b{font:800 11px Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#cfd8f7}.ma-pvg-h small{font-size:10.5px;color:#7c88ad}.ma-pvg .ma-ed-f{margin:0 0 8px}.ma-pvg .ma-ed-n{margin:-3px 1px 8px}.ma-ed-c{display:flex;justify-content:space-between;gap:8px;padding:2px 2px 2px;color:#7c88ad;font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.ma-prof{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:0 0 8px}.ma-prof .ma-note{flex:1 1 100%}.ma-ed-n{margin:-2px 1px 8px;min-height:15px;color:#7c88ad}.ma-pvg{grid-column:1/-1;padding:8px 10px 3px;background:#0d1322;border:1px solid rgba(255,255,255,.06);border-radius:14px}.ma-pvg-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:6px}.ma-pvg-h b{font:800 11px Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#cfd8f7}.ma-pvg-h small{font-size:10.5px;color:#7c88ad}.ma-pvg .ma-ed-f{margin:0 0 8px}.ma-pvg .ma-ed-n{margin:-3px 1px 8px}.ma-ed-c{display:flex;justify-content:space-between;gap:8px;padding:2px 2px 2px;color:#7c88ad;font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
 .ma-pm>.ma-in{flex:0 1 150px;min-width:0;height:27px;font-size:11.5px}.ma-ed .ma-pm{padding:4px 2px;gap:9px}.ma-ed .ma-pm:first-child{border-top:0}.ma-ed .ma-pm .ma-num .ma-in{height:27px;font-size:12px}
 .ma-ed-h{display:flex;align-items:center;gap:8px;margin-bottom:4px}.ma-ed-t{flex:1;min-width:0;display:flex;align-items:center;gap:4px 8px;flex-wrap:wrap}.ma-ed-t b{font:800 13px Arial,sans-serif;color:#fff;overflow-wrap:anywhere}
 .ma-ed-t small{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:#7c88ad;font-size:10.5px}
@@ -6260,7 +6260,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   const PVE_MODES = [['exp', 'EXP cap'], ['fixed', 'Fixed cap (all mobs)'], ['monster', 'Per-mob caps'], ['loot', 'Full loot unlock']];   // + ['scheduled', ...] on the Normal profile: same names as Cube Suite's panel
   const PVE_RULES = [['exp', 'EXP cap'], ['loot', 'Loot unlock'], ['cap', 'Damage number']];   // a mob's OWN stop rule (Cube Suite 3.7.0+): overrides the stop condition for that mob only
   const PVE_QUICK = [[1e8, '100M'], [5e8, '500M'], [1e9, '1B'], [2e9, '2B'], [5e9, '5B']];
-  const PVE_MODE_HINT = { exp: 'Stops at each mob\'s server EXP cap. No setup needed.', fixed: 'One damage cap for all mobs.', monster: 'Per-mob caps below. 0 = skip that mob.', loot: 'Stops once you\'ve hit the DMG req for the rarest drop on each mob.', scheduled: 'Different caps at different times of day. Tap a room below to set its times.' };
+  const PVE_MODE_HINT = { exp: 'Stops at each mob\'s server EXP cap. No setup needed.', fixed: 'One damage cap for all mobs. 0 = no limit.', monster: 'Per-mob caps below. 0 = skip that mob.', loot: 'Stops once you\'ve hit the DMG req for the rarest drop on each mob.', scheduled: 'Different caps at different times of day. Tap a room below to set its times.' };
   const cubePveSet = (o) => {
     if (!Core.has('cube.pve.set')) { log('⚠️ Cube Suite is too old for PvE settings: reload so 3.6.1+ loads', 'warn'); return Promise.resolve(); }
     return Promise.resolve(Core.call('cube.pve.set', ui.cubeProf ? Object.assign({ profile: ui.cubeProf }, o) : o)).then((r) => { if (r && r.ok === false) log('⚠️ Cube Suite: ' + esc(r.message || 'refused'), 'warn'); draw(); }).catch((e) => log('⚠️ Cube Suite: ' + esc((e && e.message) || e), 'warn'));
@@ -6313,17 +6313,18 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     const fast = d.profile === 'fast', other = fast ? 'Normal' : 'Fast Run';
     const own = (d.nodes || []).reduce((n, nd) => n + (nd.mobs || []).filter((m) => m.mode).length, 0);       // mobs with their own stop rule
     const timedN = (d.nodes || []).reduce((n, nd) => n + (nd.mobs || []).filter((m) => Array.isArray(m.schedule) && m.schedule.length).length, 0);   // mobs with their own timed caps
-    const head = ['⚙ PvE settings', h('small', {}, (fast ? 'Fast Run' : 'Normal') + ' · ' + (pveCapWord(d) || d.damageMode) + (own ? ' · ' + own + ' own' : '') + (timedN ? ' · ' + timedN + ' timed' : '') + ' · ' + (fast ? 'fewest hits' : 'eco'))];   // the damage model follows the mode: Normal = eco, Fast Run = fast (no setting of its own)
+    const head = ['⚙ PvE settings', h('small', {}, (fast ? 'Fast Run' : 'Normal') + ' · ' + (pveCapWord(d) || d.damageMode) + (own ? ' · ' + own + ' custom' : '') + (timedN ? ' · ' + timedN + ' timed' : '') + ' · ' + (fast ? 'fewest hits' : 'eco'))];   // the damage model follows the mode: Normal = eco, Fast Run = fast (no setting of its own)
+    const copy = h('button', { type: 'button', class: 'ma-link', title: 'Overwrite this profile\'s mob picks and caps with ' + other + '\'s', onclick: (e) => { stop(e); if (confirm(`Copy all PvE settings (mob caps and picks) from ${other} into the current profile? This overwrites it. The stop condition stays.`)) cubePveSet({ copyFromOther: true }); } }, 'Copy from ' + other + '…');
     return fold('cube:pvecfg', false, head, () => [
-      d.noProfile ? h('div', { class: 'ma-note' }, `Editing ${fast ? 'Fast Run' : 'Normal'} settings (the mode that is active now). Switching to the other one from here needs the updated Cube Suite (cube-suite-profile-patch.py).`)
-        : opt('Settings for', seg([['normal', 'Normal'], ['fast', 'Fast Run']], d.profile, (v) => { ui.cubeProf = v; saveUi(); }), 'Only picks which settings you edit here. It does not change the mode.', 'row'),
+      h('div', { class: 'ma-prof' },
+        d.noProfile ? h('div', { class: 'ma-note' }, `Editing ${fast ? 'Fast Run' : 'Normal'} settings (the mode that is active now). Switching to the other one from here needs the updated Cube Suite (cube-suite-profile-patch.py).`)
+          : h('div', { title: 'Which profile you edit here. It does not change the mode. Normal and Fast Run keep separate PvE settings, mob picks, caps and own rules.' }, seg([['normal', 'Normal'], ['fast', 'Fast Run']], d.profile, (v) => { ui.cubeProf = v; saveUi(); })),
+        copy),
       h('div', { class: 'ma-ed-f' },
         opt('Stop condition', dropdown(PVE_MODES.concat(fast ? [] : [['scheduled', 'Scheduled (per-node, time-based)']]), d.damageMode, (v) => { cubePveSet({ damageMode: v }); }))),
       h('div', { class: 'ma-note ma-ed-n' }, PVE_MODE_HINT[d.damageMode] || ''),
-      d.damageMode === 'fixed' ? h('div', { class: 'ma-ed-f' }, opt('Fixed cap', num(() => d.fixedDamageCap, (n) => { cubePveSet({ fixedDamageCap: n }); }, { min: 0, fmt: pveFmt, parse: parseCap }), '0 = no limit')) : null,
-      d.damageMode === 'scheduled' ? null : h('div', { class: 'ma-ed-f' }, opt('Damage for every mob', chips(PVE_QUICK, d.damageMode === 'fixed' ? d.fixedDamageCap : -1, (v) => { cubePveSet({ damageMode: 'fixed', fixedDamageCap: v }); }), 'One tap: Fixed cap at this damage. Any mob can still have its own rule (tap a room below).', 'wide')),
-      h('div', { class: 'ma-note' }, 'Normal and Fast Run keep separate PvE profiles (settings, mob picks, caps, own rules).'),
-      h('div', { class: 'ma-actions ma-block' }, btn('Copy from ' + other, 'soft', () => { if (confirm(`Copy all PvE settings (mob caps and picks) from ${other} into the current profile? This overwrites it. The stop condition stays.`)) cubePveSet({ copyFromOther: true }); }))
+      d.damageMode === 'fixed' ? h('div', { class: 'ma-ed-f' }, opt('Fixed cap', num(() => d.fixedDamageCap, (n) => { cubePveSet({ fixedDamageCap: n }); }, { min: 0, fmt: pveFmt, parse: parseCap })),
+        chips(PVE_QUICK, d.fixedDamageCap, (v) => { cubePveSet({ fixedDamageCap: v }); })) : null
     ], { sub: true });
   }
   /* ONE mob's own timed caps (Cube Suite 3.8.0+, Normal profile). While a mob has rows they decide ITS cap, whatever the stop condition is: a row applies from its time until the
@@ -6393,24 +6394,33 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
       if (how === 'cap' || how === 'monster') return m.cap > 0 ? { mode: 'fixed', fixedCap: m.cap } : { mode: 'skip', fixedCap: 0 };
       return { mode: 'fixed', fixedCap: sched && cur ? cur.fixedCap || 0 : d.fixedDamageCap || 0 };
     };
+    const startTimed = (m) => { const s0 = startRow(m); return cubePveSet({ mobSchedule: { nodeId: node.id, key: m.key, add: true } }).then(() => cubePveSet({ mobSchedule: { nodeId: node.id, key: m.key, idx: 0, noTime: true, mode: s0.mode, fixedCap: s0.fixedCap } })); };
+    // Scheduled mode only: the room's times decide, and a mob can get times of its own with this button. Everywhere else "Timed" is one of the mob's rules.
     const timedBlock = (m) => {
       if (m.schedule === null) return note('Timed caps are not part of Fast Run.');
       if (!Array.isArray(m.schedule)) return note('Needs Cube Suite 3.8.0+ for timed caps on one monster (reload so the new version loads).');
       if (m.schedule.length) return cubeMobSchedule(node.id, m);
-      const start = (ev) => { stop(ev); const s0 = startRow(m); cubePveSet({ mobSchedule: { nodeId: node.id, key: m.key, add: true } }).then(() => cubePveSet({ mobSchedule: { nodeId: node.id, key: m.key, idx: 0, noTime: true, mode: s0.mode, fixedCap: s0.fixedCap } })); };
-      return h('div', { style: { margin: '6px 0 0' } }, h('button', { type: 'button', class: 'ma-add', style: { width: '100%' }, onclick: start }, '+ Timed caps for this monster'),
-        note(sched ? 'Gives this monster its own times instead of the room\'s.' : 'A different cap at different server times, only for this monster.'));
+      return h('div', { style: { margin: '6px 0 0' } }, h('button', { type: 'button', class: 'ma-add', style: { width: '100%' }, onclick: (ev) => { stop(ev); startTimed(m); } }, '+ Timed caps for this monster'),
+        note('Gives this monster its own times instead of the room\'s.'));
     };
+    // a mob with timed rows has its cap decided by them, so picking another rule removes the rows: ask first
+    const pickRule = (m, v, timedOn) => {
+      if (v === 'timed') return startTimed(m);
+      if (!timedOn) return setRule(m, v);
+      if (!confirm(`Remove ${m.name}'s timed caps and use this rule instead?`)) return undefined;
+      return cubePveSet({ mobSchedule: { nodeId: node.id, key: m.key, clear: true } }).then(() => setRule(m, v));
+    };
+    const ruleNote = (r) => note(r === 'exp' ? 'Stops at this mob\'s server EXP cap, whatever it is on each Cube.' : r === 'loot' ? 'Stops once the DMG req for this mob\'s rarest drop is reached.' : 'Follows the stop condition (' + dflt + ').');
     const body = (m) => {
-      const r = ruleOf(m), timedOn = Array.isArray(m.schedule) && m.schedule.length > 0;
+      const r = ruleOf(m), canTime = Array.isArray(m.schedule), timedOn = canTime && m.schedule.length > 0;
       if (sched) return h('div', { class: 'ma-pm-ed' }, timedBlock(m));                    // Scheduled: the room's rows decide, unless this monster has rows of its own
       return h('div', { class: 'ma-pm-ed' },
-        hasRules && !timedOn ? h('div', { style: { margin: '0 0 6px' } }, seg(RULES, r, (v) => setRule(m, v), { full: true })) : null,
+        hasRules ? h('div', { style: { margin: '0 0 6px' } }, seg(canTime ? RULES.concat([['timed', 'Timed']]) : RULES, timedOn ? 'timed' : r, (v) => pickRule(m, v, timedOn), { full: true })) : null,
         !hasRules && !monster ? note('Needs Cube Suite 3.7.0+ to give one mob its own number outside Per-mob mode (reload so the new version loads).') : null,
-        timedOn ? note('Its timed caps below decide this monster\'s cap (the rule above is not used while there are rows).')
+        timedOn ? cubeMobSchedule(node.id, m)
           : r === 'cap' ? damageBlock(String(m.name).trim().toLowerCase(), io(m))
-          : note(r === 'exp' ? 'Stops at this mob\'s server EXP cap, whatever it is on each Cube.' : r === 'loot' ? 'Stops once the DMG req for this mob\'s rarest drop is reached.' : 'Follows the stop condition (' + dflt + '). Pick Number to set its own damage.'),
-        timedBlock(m));
+          : ruleNote(r),
+        hasRules && m.schedule === undefined ? timedBlock(m) : null);
     };
     const row = (m) => {
       const k = node.id + ':' + m.key, open = ui.cubeMob === k;
@@ -6419,12 +6429,11 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
           sw(() => !!m.selected, (v) => { cubePveSet({ mob: { nodeId: node.id, key: m.key, selected: v } }); }, { sm: true, redraw: false }),
           h('span', { class: 'ma-pm-n' }, m.name),
           Array.isArray(m.schedule) && m.schedule.length ? h('small', { class: 'ma-pm-s', title: 'Its own timed caps' }, '⏱ ' + mobSchedWord(m.schedule))
-            : sched ? null : h('small', { class: 'ma-pm-s' }, sum(m)), h('i', { class: 'ma-pm-c' }, open ? '▾' : '▸')),
+            : sched || !(m.mode || monster) ? null : h('small', { class: 'ma-pm-s' }, sum(m)), h('i', { class: 'ma-pm-c' }, open ? '▾' : '▸')),
         open ? body(m) : null);
     };
-    return h('div', { class: 'ma-ed' }, head('this room only'),
+    return h('div', { class: 'ma-ed' }, head(mobs.length ? mobs.filter((m) => m.selected).length + ' of ' + mobs.length + ' attacking' : 'monsters'),
       d.damageMode === 'scheduled' && node ? cubePveSchedule(node) : null,
-      h('div', { class: 'ma-ed-c' }, h('span', {}, 'Attack these ' + mobs.length + ' monster' + (mobs.length === 1 ? '' : 's')), h('span', {}, sched ? pveCapWord(d) : 'tap a monster to set its damage')),
       mobs.length ? h('div', { class: 'ma-pms' }, mobs.map(row))
         : h('div', { class: 'ma-empty' }, 'No monsters known on this room yet: the Cube scan lists them as soon as it has seen it.'));
   }
