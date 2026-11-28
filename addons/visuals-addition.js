@@ -7,7 +7,8 @@
  *   pets             pets.php        Feed button on each pet with the treats that reach the next level
  *   dungeon-attack   guild_dungeon_location.php   Quick attack panel: every monster starts ticked (tick a whole kind at once); pick a stop rule (a number of hits, or the
  *                                    damage on each monster reaching its EXP cap / the same cap / loot cap / a cap per kind of monster) and press Attack.
- *                                    Always on, not options: Eco attack choice, no pause between hits, join a monster first. Only other settings: the two potion switches.
+ *                                    Always on, not options: Eco attack choice (starts with Slash on an unlearned monster), no pause between hits, join a monster first.
+ *                                    Other settings: the Bigger hit switch (cap modes: reach a cap even when the monster has less HP left) and the two potion switches.
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
  *
@@ -16,7 +17,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.1", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.2", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -775,7 +776,7 @@ const VS = (() => {
     { id: 'worldbreak', stamina: 1000, skill: -5, label: 'World Breaker Slash' },
   ];
   const SKILLS = ATTACKS.map((a) => [a.stamina, a.skill, a.label]);
-  const STARTING_ATTACK_ID = 'power';
+  const STARTING_ATTACK_ID = 'slash';      // nothing learned for a monster yet: start with Slash and learn from it
   const ATTACK_DMG_KEY = 'autocube_pve_attackdmg_';
   const DMG_HISTORY_MAX = 20, OUTLIER_LOW_MULT = 0.5, OUTLIER_MULT = 1.5, KEEP_FRACTION = 0.6;
   /* Same stopping rules as Cube Suite's PvE caps (and the old Veyra auto farm): what "until damage on the monster" means. */
@@ -786,7 +787,7 @@ const VS = (() => {
     ['loot',    'Loot cap', 'Stops each monster at the damage for its rarest drop.'],
     ['monster', 'Per mob',  'A damage cap for each kind. Blank skips that kind.'],
   ];
-  const DEFAULTS = { skill: 1, mode: 'hits', hits: 1, cap: 0, mobCaps: {}, staminaPotion: false, hpPotion: false };
+  const DEFAULTS = { skill: 1, mode: 'hits', hits: 1, cap: 0, mobCaps: {}, overkill: true, staminaPotion: false, hpPotion: false };
   /* Not options any more: the attack is always picked the Eco way (saves stamina), there is no pause between hits, and a monster is always joined first. */
   const Core = window.Core;
   const hasSettings = VS.ok;
@@ -802,6 +803,7 @@ const VS = (() => {
         { key: 'hits', type: 'number', hidden: true, min: 1, max: 100000, default: DEFAULTS.hits },
         { key: 'cap', type: 'number', hidden: true, min: 0, default: DEFAULTS.cap },
         { key: 'mobCaps', type: 'json', hidden: true, default: DEFAULTS.mobCaps },
+        { key: 'overkill', type: 'bool', hidden: true, default: DEFAULTS.overkill },
         { key: 'staminaPotion', type: 'bool', hidden: true, default: DEFAULTS.staminaPotion },
         { key: 'hpPotion', type: 'bool', hidden: true, default: DEFAULTS.hpPotion },
       ],
@@ -935,6 +937,19 @@ const VS = (() => {
   function pickAttack(monsterName, preferredId, staminaAvailable, remaining, model) {
     return model === 'fast' ? pickAttackFast(monsterName, preferredId, staminaAvailable, remaining) : pickAttackEco(monsterName, preferredId, staminaAvailable, remaining);
   }
+  /* Overkill: the monster has less HP left than the cap still needs (someone else hit it, or the cap is above its HP). A normal Eco hit would only
+     take it down to dead and the cap would never be reached. So take the CHEAPEST attack whose learned damage still reaches the cap. Damage per attack comes
+     from this monster's own history (the same conservative estimate Eco uses); an attack not seen yet is estimated from the lowest stamina-to-damage rate seen.
+     Returns null when nothing is learned yet, or no affordable attack reaches the cap: the caller then uses the normal Eco pick. */
+  function pickAttackOverkill(monsterName, staminaAvailable, need) {
+    const hist = loadAttackHistory()[norm(monsterName) || '__unknown__'] || {};
+    const est = (a) => conservativeEstimate(hist[a.id]);
+    const rates = ATTACKS.map((a) => { const e = est(a); return e > 0 ? e / a.stamina : null; }).filter((r) => r != null);
+    if (!rates.length || !(need > 0)) return null;
+    const low = Math.min(...rates);
+    const reach = ATTACKS.filter((a) => a.stamina <= staminaAvailable).map((a) => ({ a, dmg: est(a) > 0 ? est(a) : low * a.stamina })).filter((x) => x.dmg >= need).sort((x, y) => x.a.stamina - y.a.stamina)[0];
+    return reach ? reach.a : null;
+  }
   function readStamina() {
     try {
       const value = Core && Core.me && Core.me.get ? Number(Core.me.get().stamina) : NaN;
@@ -1026,12 +1041,10 @@ const VS = (() => {
       if (m) lootCap = Math.max(lootCap, Number(m[1].replace(/,/g, '')) || 0);
     });
     // Same HP bootstrap as Cube Suite: data-maxhp first, visible current/max text as fallback.
-    let monsterMaxHp = Number(doc.querySelector('#yourStats')?.getAttribute('data-maxhp')) || 0;
-    if (!monsterMaxHp) {
-      const hpM = /([\d,]+)\s*\/\s*([\d,]+)/.exec((doc.querySelector('#hpText') || {}).textContent || '');
-      if (hpM) monsterMaxHp = Number(hpM[2].replace(/,/g, '')) || 0;
-    }
-    return { damage: dmg ? Number(String(dmg).replace(/[^\d]/g, '')) || 0 : 0, expCap, lootCap: lootCap > 0 ? lootCap : null, monsterMaxHp: monsterMaxHp > 0 ? monsterMaxHp : null };
+    let monsterMaxHp = Number(doc.querySelector('#yourStats')?.getAttribute('data-maxhp')) || 0, hpNow = null;
+    const hpM = /([\d,]+)\s*\/\s*([\d,]+)/.exec((doc.querySelector('#hpText') || {}).textContent || '');
+    if (hpM) { if (!monsterMaxHp) monsterMaxHp = Number(hpM[2].replace(/,/g, '')) || 0; hpNow = Number(hpM[1].replace(/,/g, '')); }
+    return { hpNow: Number.isFinite(hpNow) ? hpNow : null, damage: dmg ? Number(String(dmg).replace(/[^\d]/g, '')) || 0 : 0, expCap, lootCap: lootCap > 0 ? lootCap : null, monsterMaxHp: monsterMaxHp > 0 ? monsterMaxHp : null };
   }
 
   // Damage history/attack selection is shared with Cube Suite above; no separate Hits-mode estimator.
@@ -1064,7 +1077,7 @@ const VS = (() => {
       const name = nameOf(c);
 
       // 1. What is the stopping point for this monster?
-      let cap = null, dealt = 0, monsterMaxHp = null;
+      let cap = null, dealt = 0, monsterMaxHp = null, hpNow = null;
       if (mode !== 'hits') {
         if (mode === 'monster') {
           cap = num(mobCaps()[norm(name)]);
@@ -1075,7 +1088,7 @@ const VS = (() => {
         if (run.stop) { why = 'stopped'; break; }
         if (!info) { run.skipped.push(name + ': battle page unreadable'); run.done++; continue; }
         dealt = info.damage;                                     // existing damage on the mob counts toward the stop condition
-        monsterMaxHp = info.monsterMaxHp;
+        monsterMaxHp = info.monsterMaxHp; hpNow = info.hpNow;
         if (mode === 'exp') cap = info.expCap;
         else if (mode === 'loot') cap = info.lootCap;
         if (monsterMaxHp && dealt >= monsterMaxHp) { if (c) markDead(c); run.kills++; run.done++; run.notes.push(name + ' was already at its HP limit'); continue; }
@@ -1098,9 +1111,13 @@ const VS = (() => {
         c = byMid(mid);
         let attack = mode === 'hits' ? ATTACKS.find((a) => a.stamina === want) || ATTACKS[0] : null;
         const capRemaining = cap != null ? cap - dealt : null;
-        const hpRemaining = monsterMaxHp != null ? Math.max(0, monsterMaxHp - dealt) : null;
+        const hpRemaining = hpNow != null ? Math.max(0, hpNow) : monsterMaxHp != null ? Math.max(0, monsterMaxHp - dealt) : null;   // the monster's real HP when known
         const left = [capRemaining, hpRemaining].filter((x) => typeof x === 'number').sort((a, b) => a - b)[0] ?? null;
-        if (mode !== 'hits') attack = pickAttack(name, STARTING_ATTACK_ID, staminaAvailable, left, damageModelOf());
+        let over = false;
+        if (mode !== 'hits') {
+          if (S.get('overkill') && capRemaining != null && hpRemaining != null && hpRemaining < capRemaining) attack = pickAttackOverkill(name, staminaAvailable, capRemaining), over = !!attack;
+          if (!attack) attack = pickAttack(name, STARTING_ATTACK_ID, staminaAvailable, left, damageModelOf());
+        }
         if (!attack) {
           if (S.get('staminaPotion') && drinks < 3) {
             drinks++; run.note = 'Out of stamina: drinking a potion…'; paintStatus();
@@ -1111,7 +1128,7 @@ const VS = (() => {
         }
         const cost = attack.stamina;
         run.cur = { name, dealt, cap, monsterMaxHp, n: n + 1, of: mode === 'hits' ? hits : 0, label: capName[mode] };
-        run.note = ''; paintStatus();
+        run.note = over ? attack.label + ' (bigger hit to reach the cap)' : ''; paintStatus();
         const sentAt = Date.now(), r = await hit(mid, cost);
         seenAt = sentAt;
         if (r.kind === 'ok') {
@@ -1119,6 +1136,7 @@ const VS = (() => {
           const before = dealt;
           if (r.totalDamage != null) dealt = r.totalDamage;
           else if (r.damage != null) dealt += r.damage;
+          if (r.data && r.data.hp && Number.isFinite(Number(r.data.hp.value))) hpNow = Math.max(0, Number(r.data.hp.value));
           if (r.stamina != null) staminaAvailable = r.stamina;
           else if (Number.isFinite(staminaAvailable)) staminaAvailable = Math.max(0, staminaAvailable - cost);
           const delta = Math.max(0, dealt - before);
@@ -1176,7 +1194,7 @@ const VS = (() => {
   }
 
   /* -------------------------------------------------------------------- UI */
-  let bar = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, bodyEl = null, kindsEl = null, toggleBtn = null;
+  let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, bodyEl = null, kindsEl = null, toggleBtn = null;
   const checks = {};
   const picked = () => cards().filter((c) => { const cb = c.querySelector('.uic-da-pick input'); return cb && cb.checked && !isDead(c); });
 
@@ -1248,11 +1266,15 @@ const VS = (() => {
       const inp = el('input', { class: 'uic-da-control uic-da-num', type: 'number', min: '1', max: '100000', value: String(S.get('hits')), 'aria-label': 'Hits per monster', title: 'Hits per monster' });
       inp.addEventListener('change', () => { const v = Math.max(1, Math.floor(Number(inp.value) || 1)); inp.value = String(v); S.set('hits', v); });
       kids.push(skillSel, el('label', { class: 'uic-da-unit' }, inp, el('span', null, 'hits each')));
-    } else if (mode === 'fixed') {
+    } else {
+      kids.push(el('div', { class: 'uic-da-ro', title: 'Eco picks the cheapest attack that still reaches the cap, from the damage it has learned for each monster. It starts with Slash on a monster it has not learned yet.' }, 'Attack: auto (Eco)'));
+    }
+    if (overkillEl) overkillEl.hidden = mode === 'hits';
+    if (mode === 'fixed') {
       const inp = el('input', { class: 'uic-da-control uic-da-cap', type: 'text', inputmode: 'numeric', placeholder: 'Damage cap, e.g. 5m', value: num(S.get('cap')) ? fmt(S.get('cap')) : '', 'aria-label': 'Damage cap for every monster', title: 'Damage cap for every monster' });
       inp.addEventListener('change', () => { const v = num(inp.value); inp.value = v ? fmt(v) : ''; S.set('cap', v); });
       kids.push(inp);
-    }
+    } else if (mode !== 'hits') kids.push(el('div', { class: 'uic-da-ro' }, { exp: 'Cap: set by each monster', loot: 'Cap: rarest drop', monster: 'Cap: set per kind' }[mode]));
     bodyEl.replaceChildren(...kids);
     if (kindsEl) kindsEl.classList.toggle('caps', mode === 'monster');
     drawKinds();
@@ -1265,7 +1287,7 @@ const VS = (() => {
   function syncControls() {
     if (skillSel) skillSel.value = String(S.get('skill'));
     syncMode();
-    ['staminaPotion', 'hpPotion'].forEach((k) => { if (checks[k]) checks[k].input.checked = !!S.get(k); });
+    ['overkill', 'staminaPotion', 'hpPotion'].forEach((k) => { if (checks[k]) checks[k].input.checked = !!S.get(k); });
     drawBody();
   }
 
@@ -1308,9 +1330,10 @@ const VS = (() => {
     statusEl = el('div', { class: 'uic-da-status', role: 'status', 'aria-live': 'polite' });
     kindsEl = el('div', { class: 'uic-da-kinds', role: 'group', 'aria-label': 'Monster kinds' });
     toggleBtn = el('button', { class: 'uic-da-link', type: 'button', onclick: () => { const all = picked().length === cards().filter((c) => !isDead(c)).length; selectWhere(() => !all); } }, 'Select none');
+    overkillEl = check('overkill', 'Bigger hit when HP is low', 'When a monster has less HP left than the cap needs, use a bigger attack so the damage still reaches the cap. Works from the damage learned for that monster.');
     bar = el('section', { class: 'uic-da', 'aria-label': 'Quick attack' },
       el('div', { class: 'uic-da-head' }, el('span', { class: 'uic-da-title' }, 'Quick attack'), toggleBtn),
-      modeSel, hintEl, bodyEl, kindsEl,
+      modeSel, hintEl, bodyEl, kindsEl, overkillEl,
       el('div', { class: 'uic-da-drink', role: 'group', 'aria-label': 'Potions' },
         check('staminaPotion', 'Drink stamina potion when empty', 'Uses a Large Stamina Potion (sidebar first, then inventory) when no attack is affordable, then carries on.'),
         check('hpPotion', 'Drink HP potion when dead', 'Uses a Full HP Potion when you die, then carries on.')),
@@ -1342,7 +1365,7 @@ const VS = (() => {
       .uic-da-body{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:center}
       .uic-da-body:empty{display:none}
       .uic-da-skill,.uic-da-cap{width:100%}
-      .uic-da-cap{grid-column:1/-1}
+      .uic-da-ro{display:flex;align-items:center;min-width:0;height:36px;padding:0 12px;border-radius:8px;background:${T.card};font-size:13px;color:${T.t3}}
       .uic-da-num{width:72px;text-align:right}
       .uic-da-unit{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;color:${T.t2}}
       /* Kind cells and potion switches share one cell shape: 36px high, 8px radius, same border. */
@@ -1428,7 +1451,7 @@ const VS = (() => {
     if (host) new MutationObserver(() => { cards().forEach(decorateCard); if (!kindsEl.contains(document.activeElement)) drawKinds(); refreshBar(); }).observe(host, { childList: true });
     if (hasSettings) {
       let snap = '';
-      const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'cap', 'mobCaps', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
+      const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'cap', 'mobCaps', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
       snap = shown();
       VS.onChange(ID, () => { const now = shown(); if (now === snap) return; snap = now; if (!bar.contains(document.activeElement)) syncControls(); });   // another tab changed it
     }
