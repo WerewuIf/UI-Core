@@ -1087,6 +1087,7 @@ const VS = (() => {
         const info = await lookup(mid);
         if (run.stop) { why = 'stopped'; break; }
         if (!info) { run.skipped.push(name + ': battle page unreadable'); run.done++; continue; }
+        infoCache.set(mid, info);
         dealt = info.damage;                                     // existing damage on the mob counts toward the stop condition
         monsterMaxHp = info.monsterMaxHp; hpNow = info.hpNow;
         if (mode === 'exp') cap = info.expCap;
@@ -1140,6 +1141,7 @@ const VS = (() => {
           if (r.stamina != null) staminaAvailable = r.stamina;
           else if (Number.isFinite(staminaAvailable)) staminaAvailable = Math.max(0, staminaAvailable - cost);
           const delta = Math.max(0, dealt - before);
+          { const ci = infoCache.get(mid); if (ci) ci.damage = dealt; }
           run.damage += r.damage != null ? r.damage : delta;
           if (delta > 0 && r.totalDamage != null) recordAttackDamage(name, attack.id, delta);
           flat = delta > 0 ? 0 : flat + 1;
@@ -1147,6 +1149,7 @@ const VS = (() => {
           if (r.totalDamage == null && (cap != null || monsterMaxHp != null)) { const again = await lookup(mid); if (again) { dealt = again.damage; monsterMaxHp = again.monsterMaxHp || monsterMaxHp; } }
           if (Core && Core.me && Core.me.fromAttack) { try { Core.me.fromAttack(r.data); } catch (_) { /* top bar only */ } }
           if (c) paintHp(c, r.data.hp);
+          schedulePlans();
           if (r.dead) { if (c) markDead(c); run.kills++; break; }
           if (cap != null && dealt >= cap) { run.capped++; break; }
           if (monsterMaxHp != null && dealt >= monsterMaxHp) { if (c) markDead(c); run.kills++; break; }
@@ -1196,6 +1199,7 @@ const VS = (() => {
   /* -------------------------------------------------------------------- UI */
   let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, bodyEl = null, kindsEl = null, toggleBtn = null;
   const checks = {};
+  const infoCache = new Map();     // monster id -> its battle page numbers (EXP cap, loot cap, your damage), or false when unreadable
   const picked = () => cards().filter((c) => { const cb = c.querySelector('.uic-da-pick input'); return cb && cb.checked && !isDead(c); });
 
   function paintStatus(tone) {
@@ -1216,8 +1220,78 @@ const VS = (() => {
     attackBtn.disabled = run.on || n === 0;
     stopBtn.disabled = !run.on;
     document.querySelectorAll('.uic-da-hit').forEach((b) => { b.disabled = run.on || isDead(b.closest('.mon')); });
-    cards().forEach((c) => { const cb = c.querySelector('.uic-da-pick input'); c.classList.toggle('uic-da-off', !!(cb && !cb.checked && !cb.disabled)); });
+    cards().forEach((c) => { const cb = c.querySelector('.uic-da-pick input'); c.classList.toggle('uic-da-off', !!(cb && !cb.checked && !cb.disabled)); c.classList.toggle('uic-da-sel', !!(cb && cb.checked && !cb.disabled)); });
     refreshMobGroupCounts();
+  }
+
+  /* ------------------------------------------------------------- row plan
+     Every living row says what the current stop rule means for THAT monster, in one line under its HP: the cap it stops at and the attack Eco would use.
+     A white tick on the HP bar marks where the cap falls: if the green HP ends before the tick, the cap needs more damage than the monster has left. */
+  const hpOf = (c) => { const t = hpTextEl(c), m = t && /([\d,]+)\s*\/\s*([\d,]+)/.exec(t.textContent); return m ? { now: Number(m[1].replace(/,/g, '')), max: Number(m[2].replace(/,/g, '')) } : null; };
+  const learnedFor = (name) => { const h = loadAttackHistory()[norm(name) || '__unknown__']; return !!(h && Object.values(h).some((v) => v && v.length)); };
+  function capFor(c) {
+    const mode = modeOf(), name = nameOf(c), mid = midOf(c);
+    if (mode === 'hits') { const n = Math.max(1, Math.floor(Number(S.get('hits')) || 1)); return { label: 'Hits', val: String(n), cap: null, hit: true }; }
+    if (mode === 'fixed') { const v = num(S.get('cap')); return v ? { label: 'Your cap', val: compact(v), cap: v, dealt: (infoCache.get(mid) || {}).damage || 0 } : { label: 'Your cap', val: 'Not set', cap: null, none: true }; }
+    if (mode === 'monster') { const v = num(mobCaps()[norm(name)]); return v ? { label: 'Your cap', val: compact(v), cap: v, dealt: (infoCache.get(mid) || {}).damage || 0 } : { label: 'Your cap', val: 'Skip', cap: null, none: true }; }
+    const info = infoCache.get(mid), label = mode === 'exp' ? 'EXP cap' : 'Loot cap';
+    if (info === undefined) return { label, val: '…', cap: null, wait: true };
+    if (!info) return { label, val: 'Unreadable', cap: null, none: true, warn: true };
+    const v = mode === 'exp' ? info.expCap : info.lootCap;
+    return v ? { label, val: compact(v), cap: v, dealt: info.damage || 0 } : { label, val: 'No cap', cap: null, none: true };
+  }
+  function planFor(c, cf) {
+    const name = nameOf(c), hp = hpOf(c);
+    if (cf.hit) { const a = ATTACKS.find((x) => x.stamina === (Number(S.get('skill')) || 1)) || ATTACKS[0]; return { text: a.label, tone: '' }; }
+    if (cf.wait) return { text: 'Reading its battle page', tone: '' };
+    if (cf.none) return { text: cf.warn ? 'Left alone' : cf.val === 'Skip' ? 'Left alone' : cf.val === 'Not set' ? 'Type a cap above' : 'Hits until dead', tone: cf.warn ? 'warn' : '' };
+    const need = cf.cap - (cf.dealt || 0);
+    if (need <= 0) return { text: 'Already at its cap', tone: '' };
+    const stamina = readStamina(), hpNow = hp ? hp.now : null;
+    if (S.get('overkill') && hpNow != null && hpNow < need) {
+      const a = pickAttackOverkill(name, stamina, need);
+      if (a) return { text: 'Overkill: ' + a.label, tone: 'over' };
+      const any = pickAttackOverkill(name, Infinity, need);
+      if (any) return { text: 'Needs ' + fmt(any.stamina) + ' stamina', tone: 'warn' };
+      if (learnedFor(name)) return { text: 'Cap out of reach', tone: 'warn' };      // even the biggest attack falls short: it is hit normally until dead
+    }
+    const a = pickAttack(name, STARTING_ATTACK_ID, stamina, hpNow != null ? Math.min(need, hpNow) : need, damageModelOf());
+    return a ? { text: (learnedFor(name) ? '' : 'Learning: ') + a.label, tone: '' } : { text: 'Out of stamina', tone: 'warn' };
+  }
+  function paintPlan(c) {
+    let box = c._uicPlan;
+    if (isDead(c)) { if (box) box.remove(); c._uicPlan = null; const u = c.querySelector('.uic-da-tick'); if (u) u.remove(); return; }
+    const cf = capFor(c), pl = planFor(c, cf), hp = hpOf(c);
+    if (!box || !box.isConnected) {
+      box = c._uicPlan = el('div', { class: 'uic-da-plan' }, el('span', { class: 'uic-da-pl' }), el('b', { class: 'uic-da-pv' }), el('em', { class: 'uic-da-pn' }));
+      const t = hpTextEl(c); if (t) t.after(box); else c.append(box);
+    }
+    box.children[0].textContent = cf.label; box.children[1].textContent = cf.val; box.children[2].textContent = pl.text;
+    box.children[2].className = 'uic-da-pn' + (pl.tone ? ' ' + pl.tone : '');
+    const bar = c.querySelector('.bar');
+    if (bar) {
+      let u = bar.querySelector('.uic-da-tick');
+      const pct = cf.cap && hp && hp.max ? cf.cap / hp.max * 100 : null;
+      if (pct == null || pct >= 100) { if (u) u.remove(); }
+      else { if (!u) { u = el('u', { class: 'uic-da-tick', 'aria-hidden': 'true' }); bar.append(u); } u.style.left = pct.toFixed(1) + '%'; }
+    }
+  }
+  let planTimer = 0;
+  function schedulePlans() { if (planTimer) return; planTimer = setTimeout(() => { planTimer = 0; cards().forEach(paintPlan); }, 60); }
+  // EXP cap and loot cap live on each monster's battle page. Read them one at a time, slowly, once per page load (a run refreshes the one it is on).
+  let infoBusy = false;
+  const capLookupMode = () => modeOf() === 'exp' || modeOf() === 'loot';
+  async function ensureInfo() {
+    if (infoBusy || !capLookupMode()) return;
+    infoBusy = true;
+    try {
+      for (const c of cards()) {
+        if (!capLookupMode() || run.on) break;
+        const mid = midOf(c); if (!mid || isDead(c) || infoCache.has(mid)) continue;
+        infoCache.set(mid, (await lookup(mid)) || false);
+        schedulePlans(); await sleep(150);
+      }
+    } finally { infoBusy = false; }
   }
 
   // The kinds grid: one cell per kind of monster that is still alive. Its box ticks / unticks every monster of that kind (a dash = some of them).
@@ -1247,7 +1321,7 @@ const VS = (() => {
       cap.addEventListener('change', () => {
         const v = num(cap.value); cap.value = v ? fmt(v) : '';
         const all = Object.assign({}, mobCaps()); if (v) all[k] = v; else delete all[k];
-        S.set('mobCaps', all);
+        S.set('mobCaps', all); schedulePlans();
       });
       const chip = el('label', { class: 'uic-da-kind', title: 'Tick or untick every ' + name }, box, el('span', { class: 'uic-da-kname' }, name), count, cap);
       kindEls.set(k, { box, count, chip });
@@ -1264,7 +1338,7 @@ const VS = (() => {
     const kids = [];
     if (mode === 'hits') {
       const inp = el('input', { class: 'uic-da-control uic-da-num', type: 'number', min: '1', max: '100000', value: String(S.get('hits')), 'aria-label': 'Hits per monster', title: 'Hits per monster' });
-      inp.addEventListener('change', () => { const v = Math.max(1, Math.floor(Number(inp.value) || 1)); inp.value = String(v); S.set('hits', v); });
+      inp.addEventListener('change', () => { const v = Math.max(1, Math.floor(Number(inp.value) || 1)); inp.value = String(v); S.set('hits', v); schedulePlans(); });
       kids.push(skillSel, el('label', { class: 'uic-da-unit' }, inp, el('span', null, 'hits each')));
     } else {
       kids.push(el('div', { class: 'uic-da-ro', title: 'Eco picks the cheapest attack that still reaches the cap, from the damage it has learned for each monster. It starts with Slash on a monster it has not learned yet.' }, 'Attack: auto (Eco)'));
@@ -1272,12 +1346,12 @@ const VS = (() => {
     if (overkillEl) overkillEl.hidden = mode === 'hits';
     if (mode === 'fixed') {
       const inp = el('input', { class: 'uic-da-control uic-da-cap', type: 'text', inputmode: 'numeric', placeholder: 'Damage cap, e.g. 5m', value: num(S.get('cap')) ? fmt(S.get('cap')) : '', 'aria-label': 'Damage cap for every monster', title: 'Damage cap for every monster' });
-      inp.addEventListener('change', () => { const v = num(inp.value); inp.value = v ? fmt(v) : ''; S.set('cap', v); });
+      inp.addEventListener('change', () => { const v = num(inp.value); inp.value = v ? fmt(v) : ''; S.set('cap', v); schedulePlans(); });
       kids.push(inp);
     } else if (mode !== 'hits') kids.push(el('div', { class: 'uic-da-ro' }, { exp: 'Cap: set by each monster', loot: 'Cap: rarest drop', monster: 'Cap: set per kind' }[mode]));
     bodyEl.replaceChildren(...kids);
     if (kindsEl) kindsEl.classList.toggle('caps', mode === 'monster');
-    drawKinds();
+    drawKinds(); schedulePlans(); ensureInfo();
   }
   function syncMode() {
     if (!modeSel) return;
@@ -1299,6 +1373,7 @@ const VS = (() => {
     const cb = el('input', { type: 'checkbox', title: 'Select for Attack selected', 'aria-label': 'Select ' + nameOf(c) }); cb.disabled = dead; cb.checked = !dead;
     cb.addEventListener('change', () => { refreshBar(); refreshMobGroupCounts(); });
     c.insertBefore(el('label', { class: 'uic-da-pick', title: 'Select for Attack selected' }, cb), c.firstChild);
+    c.addEventListener('click', (e) => { if (e.target.closest('a,button,input,label,select')) return; if (!cb.disabled) { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); } });
     const fight = c.querySelector('a[href*="dgmid="]');
     const btn = el('button', { class: 'btn uic-da-hit', type: 'button', title: 'Attack this monster with the panel\'s attack and stop rule', onclick: (e) => { e.preventDefault(); attackMonsters([mid]); } }, 'Hit');
     if (dead) { btn.disabled = true; c.classList.add('uic-da-dead'); }
@@ -1314,13 +1389,13 @@ const VS = (() => {
        Nothing is hidden: the only settings besides the stop rule are the two potion switches. */
     const check = (key, text, title) => {
       const input = el('input', { type: 'checkbox' });
-      input.addEventListener('change', () => S.set(key, input.checked));
+      input.addEventListener('change', () => { S.set(key, input.checked); schedulePlans(); });
       const label = el('label', { class: 'uic-da-check', title: title || null }, input, el('span', null, text));
       checks[key] = { input, label };
       return label;
     };
     skillSel = el('select', { class: 'uic-da-control uic-da-skill', title: 'Attack used in Hits mode', 'aria-label': 'Attack' }, SKILLS.map((s) => el('option', { value: String(s[0]) }, s[2] + ' · ' + s[0] + ' stamina')));
-    skillSel.addEventListener('change', () => S.set('skill', Number(skillSel.value)));
+    skillSel.addEventListener('change', () => { S.set('skill', Number(skillSel.value)); schedulePlans(); });
     modeSel = el('div', { class: 'uic-da-seg', role: 'radiogroup', 'aria-label': 'Stop when' },
       MODES.map(([id, label, tip]) => el('button', { class: 'uic-da-segbtn', type: 'button', role: 'radio', 'data-mode': id, title: tip, onclick: () => { S.set('mode', id); syncMode(); drawBody(); } }, label)));
     bodyEl = el('div', { class: 'uic-da-body' });
@@ -1351,7 +1426,7 @@ const VS = (() => {
     const s = el('style', { id: 'uic-da-css' });
     /* Tokens (the Refactoring UI rule: pick from a short scale, never ad hoc). Spacing 4 / 8 / 12 / 16, type 12 / 13 / 14, radius 8 on controls.
        Contrast measured on the game's #12162a panel: text 15.3 / 9.7 / 6.6 : 1, white on the primary blue 5.2 : 1, input borders 3.1 : 1. */
-    const T = { bg: '#12162a', line: '#232a4a', card: '#0f1324', fill: '#1a2038', fillHi: '#222a4a', ctl: '#55649a', t1: '#e8edff', t2: '#b4bde6', t3: '#8f9bc8', link: '#8aa2ff', blue: '#2563eb', blueHi: '#3b74f0', focus: '#8aa2ff', dim: '#7f8bb8', bad: '#ffb3bf', badLine: '#6b2f3b', ok: '#9fd5b0', okLine: '#2f6b47' };
+    const T = { bg: '#12162a', line: '#232a4a', card: '#0f1324', fill: '#1a2038', fillHi: '#222a4a', ctl: '#55649a', t1: '#e8edff', t2: '#b4bde6', t3: '#8f9bc8', link: '#8aa2ff', blue: '#2563eb', blueHi: '#3b74f0', blueMid: '#34508f', active: '#2c3560', tint: '#15204a', ring: '#8aa2ff', amber: '#e8be62', focus: '#8aa2ff', dim: '#7f8bb8', bad: '#ffb3bf', badLine: '#6b2f3b', ok: '#9fd5b0', okLine: '#2f6b47' };
     s.textContent = `
       .uic-da,.uic-da *{box-sizing:border-box}
       .uic-da [hidden]{display:none!important}
@@ -1372,11 +1447,11 @@ const VS = (() => {
       .uic-da-kinds,.uic-da-drink{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
       .uic-da-kind,.uic-da-check{display:flex;align-items:center;gap:8px;min-height:36px;margin:0;padding:3px 8px 3px 10px;min-width:0;background:${T.card};border:1px solid ${T.line};border-radius:8px;font-size:13px;color:${T.t2};cursor:pointer;transition:border-color .12s,background .12s}
       .uic-da-kind:hover,.uic-da-check:hover{background:${T.fill}}
-      .uic-da-kind.on{border-color:${T.blue};color:${T.t1}}
+      .uic-da-kind.on{border-color:${T.ring};color:${T.t1}}
       .uic-da-kname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
       .uic-da-kcount{flex:0 0 auto;font-size:12px;color:${T.t3};font-variant-numeric:tabular-nums}
       .uic-da-kind input[type=checkbox]{appearance:none;-webkit-appearance:none;position:relative;flex:0 0 auto;width:18px;height:18px;margin:0;cursor:pointer;background:${T.card};border:2px solid ${T.ctl};border-radius:5px;transition:background .12s,border-color .12s}
-      .uic-da-kind input[type=checkbox]:checked,.uic-da-kind input[type=checkbox]:indeterminate{background:${T.blue};border-color:${T.blue}}
+      .uic-da-kind input[type=checkbox]:checked,.uic-da-kind input[type=checkbox]:indeterminate{background:${T.blueMid};border-color:${T.blueMid}}
       .uic-da-kind input[type=checkbox]:checked::after{content:'';position:absolute;left:3px;top:3px;width:8px;height:4px;border:solid #fff;border-width:0 0 2px 2px;transform:rotate(-45deg)}
       .uic-da-kind input[type=checkbox]:indeterminate::after{content:'';position:absolute;left:2px;top:6px;width:10px;height:2px;background:#fff;border-radius:1px}
       .uic-da-kind input[type=checkbox]:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
@@ -1395,7 +1470,7 @@ const VS = (() => {
       .uic-da-seg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;background:${T.card};border:1px solid ${T.line};border-radius:12px}
       .uic-da-segbtn{appearance:none;-webkit-appearance:none;margin:0;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:${T.t2};font:inherit;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap;cursor:pointer;transition:background .15s,color .15s}
       .uic-da-segbtn:hover{background:${T.fillHi};color:#fff}
-      .uic-da-segbtn.on{background:${T.blue};color:#fff}
+      .uic-da-segbtn.on{background:${T.active};color:${T.t1};box-shadow:inset 0 0 0 1px ${T.ctl}}
       .uic-da-segbtn:focus-visible,.uic-da-link:focus-visible,.uic-da-control:focus-visible,.uic-da-check input:focus-visible,.uic-da .btn:focus-visible,.uic-da-pick input:focus-visible,.btn.uic-da-hit:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
       .uic-da-control{display:block;max-width:100%;min-width:0;height:36px;padding:0 12px;border:1px solid ${T.ctl};border-radius:8px;background:${T.fill};color:${T.t1};font:inherit;font-size:14px;box-shadow:none}
       .uic-da-control:hover{background:${T.fillHi}}
@@ -1408,7 +1483,7 @@ const VS = (() => {
       .uic-da .btn:disabled{cursor:not-allowed;background:${T.fill};border-color:${T.line};color:${T.dim}}
       .uic-da-check input{appearance:none;-webkit-appearance:none;position:relative;flex:0 0 auto;width:36px;height:20px;margin:0;border-radius:999px;background:#303a60;cursor:pointer;transition:background .15s}
       .uic-da-check input::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:${T.t2};transition:transform .15s,background .15s}
-      .uic-da-check input:checked{background:${T.blue}}
+      .uic-da-check input:checked{background:${T.blueMid}}
       .uic-da-check input:checked::after{transform:translateX(16px);background:#fff}
       .uic-da-status{padding:8px 12px;font-size:13px;line-height:1.4;color:${T.link};background:${T.card};border:1px solid ${T.line};border-radius:8px;overflow-wrap:anywhere}
       .uic-da-status:empty{display:none}
@@ -1416,15 +1491,26 @@ const VS = (() => {
       .uic-da-status.bad{color:${T.bad};border-color:${T.badLine}}
       /* One tick box per monster in a gutter of its own. The padding is !important because other Visuals / UI-cleanup rules also set
          .mon { padding: 8px !important }: without it the gutter collapses and the box lands on the monster's picture. */
-      .mon.uic-da-card{position:relative;padding-left:44px!important}
-      .uic-da-pick{position:absolute;left:6px;top:50%;transform:translateY(-50%);z-index:1;display:flex;align-items:center;justify-content:center;width:32px;height:32px;margin:0;padding:0;cursor:pointer}
+      /* No gutter any more: the tick is a small badge on the portrait's corner, shown when selected (or on hover / focus). A selected row is tinted and ringed. */
+      .mon.uic-da-card{position:relative;cursor:pointer}
+      .mon.uic-da-sel{background:${T.tint}!important;box-shadow:inset 0 0 0 2px ${T.ring}!important}
+      .uic-da-pick{position:absolute;left:40px;top:40px;z-index:1;display:flex;align-items:center;justify-content:center;width:22px;height:22px;margin:0;padding:0;cursor:pointer}
       .uic-da-pick input{appearance:none;-webkit-appearance:none;display:grid;place-content:center;width:20px;height:20px;margin:0;cursor:pointer;background:${T.card};border:2px solid ${T.ctl};border-radius:6px;transition:background .12s,border-color .12s}
+      .uic-da-pick input:not(:checked){opacity:0}
+      .mon:hover .uic-da-pick input:not(:checked):not(:disabled),.uic-da-pick input:focus-visible{opacity:1}
       .uic-da-pick input:hover:not(:disabled){border-color:${T.link}}
-      .uic-da-pick input:checked{background:${T.blue};border-color:${T.blue}}
-      .uic-da-pick input:checked::after{content:'';width:9px;height:5px;margin-top:-2px;border:solid #fff;border-width:0 0 2px 2px;transform:rotate(-45deg)}
+      .uic-da-pick input:checked{background:${T.ring};border-color:${T.ring}}
+      .uic-da-pick input:checked::after{content:'';width:9px;height:5px;margin-top:-2px;border:solid ${T.bg};border-width:0 0 2px 2px;transform:rotate(-45deg)}
+      .uic-da-plan{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;margin-top:4px;font-size:12px;line-height:1.3;color:${T.t3};font-variant-numeric:tabular-nums}
+      .uic-da-pv{font-size:13px;font-weight:700;color:${T.t1}}
+      .uic-da-pn{font-style:normal}
+      .uic-da-pn.over{color:${T.link}}
+      .uic-da-pn.warn{color:${T.amber}}
+      .mon .bar{position:relative}
+      .uic-da-tick{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;border-radius:1px;background:${T.t1};pointer-events:none}
       .uic-da-pick input:disabled{opacity:.4;cursor:not-allowed}
-      .btn.uic-da-hit{margin-left:4px;padding:3px 10px;white-space:nowrap;font-size:11px;font-weight:600;line-height:1.4;vertical-align:middle;border-radius:8px;background:transparent;border:1px solid ${T.blue};color:${T.link};cursor:pointer}
-      .btn.uic-da-hit:hover:not(:disabled){background:${T.blue};color:#fff}
+      .btn.uic-da-hit{margin-left:4px;padding:3px 10px;white-space:nowrap;font-size:11px;font-weight:600;line-height:1.4;vertical-align:middle;border-radius:8px;background:${T.fill};border:1px solid ${T.line};color:${T.t1};cursor:pointer}
+      .btn.uic-da-hit:hover:not(:disabled){background:${T.fillHi}}
       .btn.uic-da-hit:disabled{border-color:${T.line};color:${T.dim};cursor:not-allowed}
       .mon.uic-da-dead{opacity:.55}
       .mon.uic-da-dead .uic-da-pick{visibility:hidden}
@@ -1433,8 +1519,6 @@ const VS = (() => {
         .uic-da-body,.uic-da-drink,.uic-da-kinds.caps{grid-template-columns:minmax(0,1fr)}
         .uic-da-kind{padding-left:8px;gap:6px}
         .uic-da-kinds:not(.caps) .uic-da-kname{white-space:normal;overflow:visible;line-height:1.2;overflow-wrap:anywhere}
-        .mon.uic-da-card{padding-left:36px!important}
-        .uic-da-pick{left:2px}
       }
       @media(prefers-reduced-motion:reduce){.uic-da *{transition:none!important}}
     `;
@@ -1448,7 +1532,7 @@ const VS = (() => {
     if (!build()) return;
     // Rows the page adds later (or redraws) get their controls too.
     const host = cards()[0] && cards()[0].parentNode;
-    if (host) new MutationObserver(() => { cards().forEach(decorateCard); if (!kindsEl.contains(document.activeElement)) drawKinds(); refreshBar(); }).observe(host, { childList: true });
+    if (host) new MutationObserver(() => { cards().forEach(decorateCard); if (!kindsEl.contains(document.activeElement)) drawKinds(); refreshBar(); schedulePlans(); ensureInfo(); }).observe(host, { childList: true });
     if (hasSettings) {
       let snap = '';
       const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'cap', 'mobCaps', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
