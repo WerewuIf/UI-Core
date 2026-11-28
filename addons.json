@@ -68,14 +68,14 @@
     {
       "id": "automator",
       "name": "Automator",
-      "version": "1.15.23",
+      "version": "1.15.24",
       "url": "addons/automator.js",
       "button": true
     },
     {
       "id": "visuals-addition",
       "name": "Visuals",
-      "version": "2.1.8",
+      "version": "2.1.9",
       "url": "addons/visuals-addition.js",
       "button": false
     }
