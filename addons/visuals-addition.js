@@ -12,6 +12,10 @@
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
  *
+ *   v2.2.4  Quick attack rows: the site's own pills (joined / not joined, dead, not looted / no loot) are laid out on the name line to the right of the name, with dead
+ *           shown once and the loot pill after it; a dead kind's cap box in Per mob stays fully visible and editable (only its name and count are dimmed);
+ *           lighter rendering (no transitioned box-shadow, no transforms for centring, off-screen rows skipped with content-visibility).
+ *
  *   v2.2.3  Quick attack rows: a TARGET column on the right edge of every row (rule label, cap in short form like 6M, attack) instead of a line under the HP;
  *           ATK / DEF / EXP per dmg share the line with the HP text; Fight and Hit buttons and the blue tick badge are gone: click a row to open that monster,
  *           Ctrl / Cmd / Shift + click to tick it for Attack (the kind boxes and Select all / none still work), and the unticked rows are remembered per page across
@@ -23,7 +27,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.3", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.4", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -855,7 +859,9 @@ const VS = (() => {
   const nameOf = (c) => { const box = c.querySelector('div[style*="font-weight:700"], div[style*="font-weight: 700"]'); if (!box) return 'monster'; const t = [...box.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ').replace(/\s+/g, ' ').trim(); return t || 'monster'; };
   const pills = (c) => [...c.querySelectorAll('.pill')];
   const hasPill = (c, word) => pills(c).some((p) => p.textContent.trim().toLowerCase() === word);
-  const isDead = (c) => c.classList.contains('dead') || hasPill(c, 'dead') || /^\s*0\s*\/\s*[\d,]+\s*HP/i.test(hpTextEl(c) ? hpTextEl(c).textContent : '');
+  const readsDead = (c) => hasPill(c, 'dead') || /^\s*0\s*\/\s*[\d,]+\s*HP/i.test(hpTextEl(c) ? hpTextEl(c).textContent : '');
+  // Before a row is decorated its pills and HP text are read; after that the class decides (decorateCard and markDead set it), because isDead runs for every row on every refresh.
+  const isDead = (c) => c.classList.contains('dead') || c.classList.contains('uic-da-dead') || (!c.dataset.uicDa && readsDead(c));
   const isJoined = (c) => hasPill(c, 'joined');
   const hpTextEl = (c) => [...c.querySelectorAll('.muted')].find((m) => /\bHP\b/.test(m.textContent) && /\d\s*\/\s*\d/.test(m.textContent) && !m.querySelector('a'));
   const byMid = (mid) => cards().find((c) => midOf(c) === String(mid));
@@ -967,24 +973,29 @@ const VS = (() => {
     return parsed > 0 ? parsed : Infinity;
   }
 
-  /* The status pill (Joined / Not joined / Dead) lives on the name line, to the right of the name. The site only draws "Joined" / "Dead", on its own line:
-     that pill is moved up, and a "Not joined" one is made for a monster you have not joined, so every row says where it stands. */
-  const STATE_RE = /^(joined|not joined|dead)$/i;
-  const nameBoxOf = (c) => c.querySelector('div[style*="font-weight:700"], div[style*="font-weight: 700"]');
+  /* The status pills sit on the name line, to the right of the name. The site draws them on a line of their own ABOVE the name (joined / not joined, then \"not looted\" or
+     \"no loot (not joined)\") and adds a \"dead\" pill after the name. They stay where the page put them (other scripts read their text) and are only tagged here:
+     the CSS lays them out after the name, shows \"dead\" once, and hides joined / not joined on a dead row (its loot pill already says where it stands). */
+  const nameBoxOf = (c) => c.querySelector('div[style*=\"font-weight:700\"], div[style*=\"font-weight: 700\"]');
+  const pillKind = (p) => { const t = p.textContent.trim().toLowerCase(); return t === 'dead' ? 'dead' : t === 'joined' || t === 'not joined' ? 'state' : 'loot'; };
   function paintState(c, text) {
     const box = nameBoxOf(c); if (!box) return;
-    let p = pills(c).find((x) => STATE_RE.test(x.textContent.trim()));
-    const want = text || (isDead(c) ? 'dead' : p ? p.textContent.trim() : 'not joined');
-    const word = want.charAt(0).toUpperCase() + want.slice(1).toLowerCase();       // the site writes "Joined" / "Dead"
-    if (!p) p = el('span', { class: 'pill' });
-    const oldHome = p.parentNode;
-    p.classList.add('uic-da-state'); p.dataset.state = word.toLowerCase().replace(' ', '-');
-    if (p.textContent !== word) p.textContent = word;
     box.classList.add('uic-da-nm');
-    if (p.parentNode !== box) {
-      box.append(p);
-      if (oldHome && oldHome !== box && !oldHome.querySelector('a, button, input, .pill') && !oldHome.textContent.trim()) oldHome.style.display = 'none';   // the empty line it left behind
-    }
+    const dead = text === 'dead' || (!text && isDead(c));
+    const add = (word) => { const n = el('span', { class: 'pill' }, word); box.append(n); return n; };
+    let all = [...box.querySelectorAll('.pill')];
+    let state = all.find((x) => pillKind(x) === 'state');
+    if ((text === 'joined' || text === 'not joined') && state && state.textContent.trim().toLowerCase() !== text) state.textContent = text;
+    if (!state && (text === 'joined' || text === 'not joined' || !dead)) state = add(text === 'joined' ? 'joined' : 'not joined');
+    if (dead && !all.some((x) => pillKind(x) === 'dead')) add('dead');
+    all = [...box.querySelectorAll('.pill')];
+    let seenDead = false;
+    all.forEach((x) => {
+      const k = pillKind(x);
+      x.classList.toggle('uic-da-p-state', k === 'state'); x.classList.toggle('uic-da-p-dead', k === 'dead'); x.classList.toggle('uic-da-p-loot', k === 'loot');
+      x.classList.toggle('uic-da-p-extra', k === 'dead' && seenDead); if (k === 'dead') seenDead = true;      // a second \"dead\" is never shown
+      if (k === 'state') x.dataset.state = x.textContent.trim().toLowerCase().replace(' ', '-');
+    });
   }
   const setPill = (c, text) => paintState(c, text);
   function paintHp(c, hp) {
@@ -1556,13 +1567,14 @@ const VS = (() => {
          so they work on whatever background the game / UI Cleanup gives .mon. The padding-right is !important and two classes deep so UI Cleanup's
          .mon { padding: 8px !important } cannot take the target column's space back. */
       .uic-da-pick{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip:rect(0 0 0 0);opacity:0;pointer-events:none}
-      .mon.uic-da-card{--veil:transparent;--ring:transparent;position:relative;padding-right:128px!important;cursor:pointer;box-shadow:inset 0 0 0 2px var(--ring),inset 0 0 0 999px var(--veil);transition-property:box-shadow,transform;transition-duration:.15s;transition-timing-function:ease-out}
+      .mon.uic-da-card{--veil:transparent;--ring:transparent;position:relative;padding-right:128px!important;cursor:pointer;box-shadow:inset 0 0 0 2px var(--ring),inset 0 0 0 999px var(--veil);transition:transform .08s ease-out;content-visibility:auto;contain-intrinsic-block-size:auto 76px}
       @media(hover:hover){.mon.uic-da-card:hover{--veil:rgba(255,255,255,.05)}.mon.uic-da-sel:hover{--veil:rgba(138,162,255,.2)}}
       .mon.uic-da-card:active{transform:scale(.99)}
+      .mon.uic-da-card .statpill{transition:none}
       .mon.uic-da-sel{--ring:${T.ring};--veil:rgba(138,162,255,.14)}
       .mon.uic-da-focus{outline:2px solid ${T.focus};outline-offset:2px}
       /* ---- the target column, on the row's right edge: what the stop rule means for THIS monster (label, cap, attack) ---- */
-      .uic-da-plan{position:absolute;right:12px;top:50%;transform:translateY(-50%);width:108px;display:flex;flex-direction:column;align-items:flex-end;margin:0;text-align:right;line-height:1.25;font-variant-numeric:tabular-nums;pointer-events:none}
+      .uic-da-plan{position:absolute;right:12px;top:0;bottom:0;height:max-content;margin-block:auto!important;width:108px;display:flex;flex-direction:column;align-items:flex-end;margin-inline:0;text-align:right;line-height:1.25;font-variant-numeric:tabular-nums;pointer-events:none}
       .uic-da-pl,.uic-da-pn{font-size:11px;font-style:normal;color:${T.t3};overflow-wrap:anywhere}
       .uic-da-pv{font-size:13px;font-weight:700;color:${T.t1};overflow-wrap:anywhere}
       .uic-da-pn.over{color:${T.link}}
@@ -1575,13 +1587,20 @@ const VS = (() => {
       .mon.uic-da-card{min-height:60px}
       /* The portrait is taken out of the flow and centred on the row, so it stays centred however the game nests the card; the padding-left makes room for it. */
       .mon.uic-da-card{padding-left:64px!important}
-      .mon.uic-da-card>img{position:absolute;left:8px;top:50%;transform:translateY(-50%);width:44px!important;height:44px!important;margin:0!important;object-fit:cover;border-radius:6px}
-      /* ---- Joined / Not joined / Dead: on the name line, right of the name ---- */
-      .mon .uic-da-nm{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
-      .mon .uic-da-state{flex:none;margin:0!important;padding:1px 8px;border-radius:999px;background:${T.fill};border:1px solid ${T.line};font-size:11px;font-weight:600;line-height:1.5;white-space:nowrap;color:${T.t3}}
-      .mon .uic-da-state[data-state=joined]{color:${T.ok};border-color:${T.okLine}}
-      .mon .uic-da-state[data-state=dead]{color:${T.dim}}
-      .uic-da-kind.gone{opacity:.6}
+      .mon.uic-da-card>img{position:absolute;left:8px;top:calc(50% - 22px);width:44px!important;height:44px!important;margin:0!important;object-fit:cover;border-radius:6px}
+      /* ---- status pills: on the name line, right of the name. The site's own pill line (above the name) is flattened into the name box with display:contents,
+         then ordered: state (joined / not joined / dead) first, loot pills (not looted / no loot) after. The site writes them in lower case; the first letter is raised. ---- */
+      .mon .uic-da-nm{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px}
+      .mon .uic-da-nm>.row{display:contents}
+      .mon .uic-da-nm .pill{flex:none;order:1;margin:0!important;padding:1px 8px;font-size:11px;font-weight:600;line-height:1.5;white-space:nowrap}
+      .mon .uic-da-nm .pill::first-letter{text-transform:uppercase}
+      .mon .uic-da-nm .uic-da-p-loot{order:2}
+      .mon .uic-da-nm .uic-da-p-extra,.mon.uic-da-dead .uic-da-nm .uic-da-p-state{display:none}
+      .mon .uic-da-p-state{background:${T.fill};border-color:${T.line};color:${T.t3}}
+      .mon .uic-da-p-state[data-state=joined]{color:${T.ok};border-color:${T.okLine}}
+      .mon .uic-da-p-dead{color:${T.dim}}
+      .uic-da-kind.gone .uic-da-kname,.uic-da-kind.gone .uic-da-kcount{opacity:.6}
+      .uic-da-kind.gone input[type=checkbox]{opacity:.4;cursor:default}
       @media(max-width:600px){
         .mon.uic-da-card{padding-right:104px!important}
         .uic-da-plan{width:88px;right:8px}
