@@ -5,8 +5,9 @@
  *                                    the guild's OPEN DUNGEONS under Guild, Battle Pass daily quests,
  *                                    your WEEKLY RANK and damage under your name
  *   pets             pets.php        Feed button on each pet with the treats that reach the next level
- *   dungeon-attack   guild_dungeon_location.php   Quick attack panel: hit every monster you tick, for a set number of hits or until the
- *                                    damage on each monster reaches its EXP cap / one cap / loot cap / a cap per kind of monster
+ *   dungeon-attack   guild_dungeon_location.php   Quick attack panel: every monster starts ticked; pick a stop rule (a number of hits, or the
+ *                                    damage on each monster reaching its EXP cap / the same cap / loot cap / a cap per kind of monster) and press Attack.
+ *                                    Always on, not options: Eco attack choice, no pause between hits, join a monster first. Only other settings: the two potion switches.
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
  *
@@ -15,7 +16,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.1.9", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.0", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -781,11 +782,12 @@ const VS = (() => {
   const MODES = [
     ['hits',    'Hits',     'Hits each monster a set number of times. A monster that dies is skipped.'],
     ['exp',     'EXP cap',  'Stops each monster at its own EXP cap, read from its battle page.'],
-    ['fixed',   'One cap',  'Stops every monster at the same damage.'],
+    ['fixed',   'Same cap', 'Stops every monster at the same damage.'],
     ['loot',    'Loot cap', 'Stops each monster once you have the damage for its rarest drop.'],
     ['monster', 'Per mob',  'Set a cap for each kind of monster. Leave it blank to skip that monster.'],
   ];
-  const DEFAULTS = { skill: 1, mode: 'hits', hits: 1, cap: 0, mobCaps: {}, damageModel: 'eco', delay: 250, autoJoin: true, staminaPotion: false, hpPotion: false };
+  const DEFAULTS = { skill: 1, mode: 'hits', hits: 1, cap: 0, mobCaps: {}, staminaPotion: false, hpPotion: false };
+  /* Not options any more: the attack is always picked the Eco way (saves stamina), there is no pause between hits, and a monster is always joined first. */
   const Core = window.Core;
   const hasSettings = VS.ok;
 
@@ -800,9 +802,6 @@ const VS = (() => {
         { key: 'hits', type: 'number', hidden: true, min: 1, max: 100000, default: DEFAULTS.hits },
         { key: 'cap', type: 'number', hidden: true, min: 0, default: DEFAULTS.cap },
         { key: 'mobCaps', type: 'json', hidden: true, default: DEFAULTS.mobCaps },
-        { key: 'damageModel', type: 'select', hidden: true, options: [['eco', 'Eco'], ['fast', 'Fast']], default: DEFAULTS.damageModel },
-        { key: 'delay', type: 'number', hidden: true, min: 0, max: 10000, step: 50, default: DEFAULTS.delay },
-        { key: 'autoJoin', type: 'bool', hidden: true, default: DEFAULTS.autoJoin },
         { key: 'staminaPotion', type: 'bool', hidden: true, default: DEFAULTS.staminaPotion },
         { key: 'hpPotion', type: 'bool', hidden: true, default: DEFAULTS.hpPotion },
       ],
@@ -838,7 +837,7 @@ const VS = (() => {
   const parseJson = (raw) => { if (Core && Core.parseJson) return Core.parseJson(raw); try { return JSON.parse(raw); } catch (_) { return null; } };
   const DBG = { last: null };
   const modeOf = () => { const m = String(S.get('mode')); return MODES.some((x) => x[0] === m) ? m : 'hits'; };
-  const damageModelOf = () => S.get('damageModel') === 'fast' ? 'fast' : 'eco';
+  const damageModelOf = () => 'eco';
   const mobCaps = () => { const v = S.get('mobCaps'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; };
 
   /* ----------------------------------------------------------------- cards */
@@ -949,7 +948,7 @@ const VS = (() => {
   function setPill(c, text) {
     let p = pills(c).find((x) => /^(joined|not joined|dead)$/i.test(x.textContent.trim()));
     if (!p) { const row = c.querySelector('.row'); if (!row) return; p = el('span', { class: 'pill' }); row.append(p); }
-    p.textContent = text;
+    p.textContent = text.charAt(0).toUpperCase() + text.slice(1);      // the site writes "Joined" / "Dead"
   }
   function paintHp(c, hp) {
     if (!hp || typeof hp.value === 'undefined') return;
@@ -1042,10 +1041,17 @@ const VS = (() => {
   const strip = (msg) => String(msg || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
   const capName = { exp: 'EXP cap', fixed: 'cap', loot: 'loot cap', monster: 'cap' };
 
+  /* Potions go through Core.potions, the one potion user shared by every addon and tab. `since` is when THIS run saw the need (the moment it sent the attack the
+     server refused): a potion any other script or tab used after that already covers it, so Core turns the request down instead of using a second one. */
+  async function drink(kind, since, why) {
+    if (!(Core && Core.potions)) return { ok: false, reason: 'Core.potions is missing' };
+    try { return await (kind === 'hp' ? Core.potions.hp({ since, why }) : Core.potions.stamina({ since, why })); } catch (_) { return { ok: false, reason: 'failed' }; }
+  }
+
   async function attackMonsters(mids) {
     if (run.on) return;
-    const mode = modeOf(), want = Number(S.get('skill')) || 1, hits = Math.max(1, Math.floor(Number(S.get('hits')) || 1)), delay = Math.max(0, Number(S.get('delay')) || 0);
-    let staminaAvailable = readStamina();
+    const mode = modeOf(), want = Number(S.get('skill')) || 1, hits = Math.max(1, Math.floor(Number(S.get('hits')) || 1));
+    let staminaAvailable = readStamina(), seenAt = Date.now();                  // seenAt: when the stamina number we hold was true
     if (mode === 'fixed' && !num(S.get('cap'))) { run.note = 'Type a damage cap first.'; paintStatus('bad'); return; }
     Object.assign(run, { on: true, stop: false, queue: mids.length, done: 0, hits: 0, damage: 0, kills: 0, capped: 0, skipped: [], notes: [], cur: null, note: '' });
     paintStatus(); refreshBar();
@@ -1078,7 +1084,7 @@ const VS = (() => {
       }
 
       // 2. Join it, then hit it until the stopping point.
-      if (S.get('autoJoin') && !isJoined(c)) {
+      if (!isJoined(c)) {
         run.note = 'Joining ' + name + '…'; paintStatus();
         let joined = false;
         try { joined = await joinMonster(mid); } catch (_) { /* below */ }
@@ -1096,19 +1102,20 @@ const VS = (() => {
         const left = [capRemaining, hpRemaining].filter((x) => typeof x === 'number').sort((a, b) => a - b)[0] ?? null;
         if (mode !== 'hits') attack = pickAttack(name, STARTING_ATTACK_ID, staminaAvailable, left, damageModelOf());
         if (!attack) {
-          if (S.get('staminaPotion') && Core && Core.potions && drinks < 3) {
+          if (S.get('staminaPotion') && drinks < 3) {
             drinks++; run.note = 'Out of stamina: drinking a potion…'; paintStatus();
-            let used = null; try { used = await Core.potions.stamina(); } catch (_) {}
-            if (used && used.ok) { staminaAvailable = Infinity; await sleep(400); continue; }
+            const used = await drink('stamina', seenAt, 'no attack affordable');
+            if (used.ok) { staminaAvailable = Infinity; await sleep(400); continue; }
           }
           why = 'Out of stamina'; break outer;
         }
         const cost = attack.stamina;
         run.cur = { name, dealt, cap, monsterMaxHp, n: n + 1, of: mode === 'hits' ? hits : 0, label: capName[mode] };
         run.note = ''; paintStatus();
-        const r = await hit(mid, cost);
+        const sentAt = Date.now(), r = await hit(mid, cost);
+        seenAt = sentAt;
         if (r.kind === 'ok') {
-          n++; run.hits++;
+          n++; run.hits++; cool = 0;
           const before = dealt;
           if (r.totalDamage != null) dealt = r.totalDamage;
           else if (r.damage != null) dealt += r.damage;
@@ -1127,7 +1134,7 @@ const VS = (() => {
           if (monsterMaxHp != null && dealt >= monsterMaxHp) { if (c) markDead(c); run.kills++; break; }
           if (flat >= 5) { run.notes.push(name + ': damage stopped increasing after five hits; left alone'); break; }
         } else if (r.kind === 'monster_dead') { if (c) markDead(c); break; }
-        else if (r.kind === 'cooldown') { if (++cool > 6) { why = 'The game keeps saying "slow down": raise the pause between hits'; break outer; } await sleep(700); continue; }
+        else if (r.kind === 'cooldown') { if (++cool > 6) { why = 'The game keeps saying "slow down"'; break outer; } await sleep(700); continue; }
         else if (r.kind === 'notjoined') {
           if (retriedJoin) { why = 'Could not join ' + (c ? nameOf(c) : 'the monster'); break outer; }
           retriedJoin = true; let j = false; try { j = await joinMonster(mid); } catch (_) { /* */ }
@@ -1139,26 +1146,24 @@ const VS = (() => {
             const lower = pickAttack(name, STARTING_ATTACK_ID, staminaAvailable, left, damageModelOf());
             if (lower && lower.stamina < cost) continue;
           }
-          if (S.get('staminaPotion') && Core && Core.potions && drinks < 3) {
+          if (S.get('staminaPotion') && drinks < 3) {
             drinks++; run.note = 'Out of stamina: drinking a potion…'; paintStatus();
-            let used = null; try { used = await Core.potions.stamina(); } catch (_) { /* */ }
-            if (used && used.ok) { staminaAvailable = Infinity; await sleep(400); continue; }
-            why = 'Out of stamina and no potion could be used' + (used && used.reason ? ' (' + used.reason + ')' : '');
+            const used = await drink('stamina', sentAt, 'not enough stamina for ' + cost);
+            if (used.ok) { staminaAvailable = Infinity; await sleep(400); continue; }
+            why = 'Out of stamina and no potion could be used' + (used.reason ? ' (' + used.reason + ')' : '');
           } else why = 'Out of stamina';
           break outer;
         } else if (r.kind === 'dead_player') {
-          if (S.get('hpPotion') && Core && Core.potions && drinks < 3) {
+          if (S.get('hpPotion') && drinks < 3) {
             drinks++; run.note = 'You died: drinking a Full HP potion…'; paintStatus();
-            let used = null; try { used = await Core.potions.hp(); } catch (_) { /* */ }
-            if (used && used.ok) { await sleep(400); continue; }
-            why = 'You are dead and no potion could be used' + (used && used.reason ? ' (' + used.reason + ')' : '');
+            const used = await drink('hp', sentAt, 'dead');
+            if (used.ok) { await sleep(400); continue; }
+            why = 'You are dead and no potion could be used' + (used.reason ? ' (' + used.reason + ')' : '');
           } else why = 'You are dead (heal, then press Attack again)';
           break outer;
         } else { why = strip(r.message) || 'The server refused the attack'; break outer; }
-        if (delay) await sleep(delay);
       }
       run.done++;
-      if (delay && !run.stop) await sleep(delay);
     }
     run.on = false; run.cur = null;
     const bits = [fmt(run.hits) + ' hits'];
@@ -1171,7 +1176,7 @@ const VS = (() => {
   }
 
   /* -------------------------------------------------------------------- UI */
-  let bar = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, modelSel = null, selHead = null, modelField = null, bodyEl = null, optsEl = null, selCount = null, delayInp = null;
+  let bar = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, bodyEl = null, countEl = null, toggleBtn = null;
   const checks = {};
   const picked = () => cards().filter((c) => { const cb = c.querySelector('.uic-da-pick input'); return cb && cb.checked && !isDead(c); });
 
@@ -1183,15 +1188,17 @@ const VS = (() => {
     const where = cur ? cur.name + ' · ' + (cur.cap != null ? compact(cur.dealt) + ' / ' + compact(cur.cap) + ' ' + cur.label : cur.monsterMaxHp != null ? compact(cur.dealt) + ' / ' + compact(cur.monsterMaxHp) + ' mob HP' : 'no cap · hit ' + cur.n) : run.note;
     statusEl.textContent = '⏳ ' + where + ' · monster ' + Math.min(run.done + 1, run.queue) + '/' + run.queue + ' · ' + fmt(run.hits) + ' hits' + (run.damage ? ' · ' + compact(run.damage) : '') + (run.cur && run.note ? ' · ' + run.note : '');
   }
+  // Everything that can be attacked is ticked from the start: pick the stop rule and press Attack. Untick what you want left alone.
   function refreshBar() {
     if (!bar) return;
-    const n = picked().length;
-    if (selCount) selCount.textContent = String(n);
-    if (selHead) selHead.textContent = String(n);
+    const alive = cards().filter((c) => !isDead(c)), n = picked().length;
+    if (countEl) countEl.textContent = n + ' of ' + alive.length + ' monsters';
+    if (toggleBtn) toggleBtn.textContent = n && n === alive.length ? 'Select none' : 'Select all';
+    attackBtn.textContent = n ? 'Attack ' + n + (n === 1 ? ' monster' : ' monsters') : 'Nothing selected';
     attackBtn.disabled = run.on || n === 0;
     stopBtn.disabled = !run.on;
-    document.querySelectorAll('.uic-da-hit').forEach((b) => { b.disabled = run.on; });
-    cards().forEach((c) => { const cb = c.querySelector('.uic-da-pick input'); c.classList.toggle('uic-da-on', !!(cb && cb.checked && !isDead(c))); });
+    document.querySelectorAll('.uic-da-hit').forEach((b) => { b.disabled = run.on || isDead(b.closest('.mon')); });
+    cards().forEach((c) => { const cb = c.querySelector('.uic-da-pick input'); c.classList.toggle('uic-da-off', !!(cb && !cb.checked && !cb.disabled)); });
   }
 
   // The part of the panel that depends on the selected stop condition.
@@ -1205,7 +1212,7 @@ const VS = (() => {
   }
   function drawBody() {
     if (!bodyEl) return;
-    const mode = modeOf(), capMode = mode !== 'hits';
+    const mode = modeOf();
     if (hintEl) hintEl.textContent = MODES.find((m) => m[0] === mode)[2];
     if (bar) bar.classList.toggle('uic-da--wide', mode === 'monster');
     mobCountEls.clear();
@@ -1219,7 +1226,6 @@ const VS = (() => {
       inp.addEventListener('change', () => { const v = num(inp.value); inp.value = v ? fmt(v) : ''; S.set('cap', v); });
       kids.push(inp);
     }
-    if (capMode && modelSel) kids.push(modelSel);
     if (mode === 'monster') {
       const groups = new Map();
       cards().forEach((c) => {
@@ -1251,9 +1257,7 @@ const VS = (() => {
   function syncControls() {
     if (skillSel) skillSel.value = String(S.get('skill'));
     syncMode();
-    if (modelSel) modelSel.value = damageModelOf();
-    if (delayInp) delayInp.value = String(S.get('delay'));
-    ['autoJoin', 'staminaPotion', 'hpPotion'].forEach((k) => { if (checks[k]) checks[k].input.checked = !!S.get(k); });
+    ['staminaPotion', 'hpPotion'].forEach((k) => { if (checks[k]) checks[k].input.checked = !!S.get(k); });
     drawBody();
   }
 
@@ -1262,7 +1266,7 @@ const VS = (() => {
     const mid = midOf(c); if (!mid) return;
     c.dataset.uicDa = '1'; c.classList.add('uic-da-card');
     const dead = isDead(c);
-    const cb = el('input', { type: 'checkbox', title: 'Select for Attack selected', 'aria-label': 'Select ' + nameOf(c) }); cb.disabled = dead;
+    const cb = el('input', { type: 'checkbox', title: 'Select for Attack selected', 'aria-label': 'Select ' + nameOf(c) }); cb.disabled = dead; cb.checked = !dead;
     cb.addEventListener('change', () => { refreshBar(); refreshMobGroupCounts(); });
     c.insertBefore(el('label', { class: 'uic-da-pick', title: 'Select for Attack selected' }, cb), c.firstChild);
     const fight = c.querySelector('a[href*="dgmid="]');
@@ -1276,8 +1280,8 @@ const VS = (() => {
     const list = cards();
     if (!list.length) return false;
     const first = list[0].closest('.panel') || list[0].parentNode;
-    /* Layout: one quiet toolbar under the Monsters heading. Row 1 = title, count and the select shortcuts; row 2 = the stop rule;
-       row 3 = that rule's own setting + the one primary button. Labels live inside the controls (option text, "hits each", placeholders). */
+    /* Layout, top to bottom: title + how many are ticked; the stop rule; that rule's own setting; the two potion switches with the Attack button; status.
+       Nothing is hidden: the only settings besides the stop rule are the two potion switches. */
     const check = (key, text, title) => {
       const input = el('input', { type: 'checkbox' });
       input.addEventListener('change', () => S.set(key, input.checked));
@@ -1289,32 +1293,22 @@ const VS = (() => {
     skillSel.addEventListener('change', () => S.set('skill', Number(skillSel.value)));
     modeSel = el('div', { class: 'uic-da-seg', role: 'radiogroup', 'aria-label': 'Stop when' },
       MODES.map(([id, label, tip]) => el('button', { class: 'uic-da-segbtn', type: 'button', role: 'radio', 'data-mode': id, title: tip, onclick: () => { S.set('mode', id); syncMode(); drawBody(); } }, label)));
-    modelSel = el('select', { class: 'uic-da-control uic-da-model', title: 'How the attack is chosen for each hit (same as Cube Suite)', 'aria-label': 'Damage model' }, [el('option', { value: 'eco' }, 'Eco: saves stamina'), el('option', { value: 'fast' }, 'Fast: fewest hits')]);
-    modelSel.addEventListener('change', () => S.set('damageModel', modelSel.value));
     bodyEl = el('div', { class: 'uic-da-body' });
     hintEl = el('div', { class: 'uic-da-hint' });
-    delayInp = el('input', { class: 'uic-da-control uic-da-num', type: 'number', min: '0', max: '10000', step: '50', 'aria-label': 'Pause between hits in milliseconds' });
-    delayInp.addEventListener('change', () => { const v = Math.max(0, Math.min(10000, Math.floor(Number(delayInp.value) || 0))); delayInp.value = String(v); S.set('delay', v); });
-    optsEl = el('details', { class: 'uic-da-advanced' }, el('summary', null, 'Advanced'),
-      el('div', { class: 'uic-da-advanced-grid' },
-        check('autoJoin', 'Join monsters before hitting'),
-        check('staminaPotion', 'Drink a stamina potion when out of stamina', 'Uses a potion from your inventory if no attack is affordable.'),
-        check('hpPotion', 'Drink a Full HP potion after dying', 'Uses an item from your inventory.'),
-        el('label', { class: 'uic-da-unit' }, el('span', null, 'Pause between hits'), delayInp, el('span', null, 'ms'))));
-    selCount = el('b', null, '0');
-    attackBtn = el('button', { class: 'btn uic-da-primary', type: 'button', onclick: () => attackMonsters(picked().map(midOf)) }, 'Attack selected (', selCount, ')');
+    attackBtn = el('button', { class: 'btn uic-da-primary', type: 'button', onclick: () => attackMonsters(picked().map(midOf)) }, 'Attack');
     stopBtn = el('button', { class: 'btn uic-da-stop', type: 'button', onclick: () => { run.stop = true; run.note = 'Stopping after this hit…'; paintStatus(); } }, 'Stop');
     statusEl = el('div', { class: 'uic-da-status', role: 'status', 'aria-live': 'polite' });
-    const link = (t, fn) => el('button', { class: 'uic-da-link', type: 'button', onclick: fn }, t);
-    selHead = el('b', null, '0');
+    countEl = el('span', { class: 'uic-da-count' });
+    toggleBtn = el('button', { class: 'uic-da-link', type: 'button', onclick: () => { const all = picked().length === cards().filter((c) => !isDead(c)).length; selectWhere(() => !all); } }, 'Select none');
     bar = el('section', { class: 'uic-da', 'aria-label': 'Quick attack' },
-      el('div', { class: 'uic-da-head' },
-        el('div', { class: 'uic-da-titlebox' }, el('span', { class: 'uic-da-title' }, 'Quick attack'), el('span', { class: 'uic-da-count' }, selHead, ' selected')),
-        el('div', { class: 'uic-da-select', role: 'group', 'aria-label': 'Select monsters' },
-          link('All', () => selectWhere(() => true)), link('Not joined', () => selectWhere((c) => !isJoined(c))), link('Joined', () => selectWhere((c) => isJoined(c))), link('None', () => selectWhere(() => false)))),
-      modeSel, hintEl,
-      el('div', { class: 'uic-da-main' }, bodyEl, el('div', { class: 'uic-da-go' }, attackBtn, stopBtn)),
-      optsEl, statusEl);
+      el('div', { class: 'uic-da-head' }, el('div', { class: 'uic-da-titlebox' }, el('span', { class: 'uic-da-title' }, 'Quick attack'), countEl), toggleBtn),
+      modeSel, hintEl, bodyEl,
+      el('div', { class: 'uic-da-foot' },
+        el('div', { class: 'uic-da-drink', role: 'group', 'aria-label': 'Potions' },
+          check('staminaPotion', 'Drink stamina potion when empty', 'Uses a Large Stamina Potion (sidebar first, then inventory) when no attack is affordable, then carries on.'),
+          check('hpPotion', 'Drink HP potion when dead', 'Uses a Full HP Potion when you die, then carries on.')),
+        el('div', { class: 'uic-da-go' }, attackBtn, stopBtn)),
+      statusEl);
     // Same spot as the old Veyra addon: inside the Monsters panel, right under its heading (the list stays on screen).
     const host = list[0].closest('.panel'), head = host && host.querySelector(':scope > .h');
     if (head) head.after(bar); else if (host) host.prepend(bar); else first.parentNode.insertBefore(bar, first);
@@ -1337,24 +1331,20 @@ const VS = (() => {
       .uic-da-title{font-size:16px;font-weight:700;color:${T.t1}}
       .uic-da-count{font-size:13px;color:${T.t3}}
       .uic-da-count b{color:${T.link};font-weight:700}
-      .uic-da-select{display:flex;flex-wrap:wrap;align-items:center;gap:0 4px;margin:0 -8px}
       .uic-da-link{appearance:none;-webkit-appearance:none;margin:0;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:${T.link};font:inherit;font-size:13px;font-weight:600;cursor:pointer}
       .uic-da-link:hover{background:${T.fill};color:${T.t1}}
       .uic-da-seg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;background:${T.card};border:1px solid ${T.line};border-radius:12px}
       .uic-da-segbtn{appearance:none;-webkit-appearance:none;margin:0;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:${T.t2};font:inherit;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap;cursor:pointer;transition:background .15s,color .15s}
       .uic-da-segbtn:hover{background:${T.fillHi};color:#fff}
       .uic-da-segbtn.on{background:${T.blue};color:#fff}
-      .uic-da-segbtn:focus-visible,.uic-da-link:focus-visible,.uic-da-control:focus-visible,.uic-da-advanced>summary:focus-visible,.uic-da-check input:focus-visible,.uic-da .btn:focus-visible,.uic-da-pick input:focus-visible,.btn.uic-da-hit:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
+      .uic-da-segbtn:focus-visible,.uic-da-link:focus-visible,.uic-da-control:focus-visible,.uic-da-check input:focus-visible,.uic-da .btn:focus-visible,.uic-da-pick input:focus-visible,.btn.uic-da-hit:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
       .uic-da-hint{margin:-4px 0 0;font-size:13px;color:${T.t3}}
-      .uic-da-main{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-width:0}
-      .uic-da-body{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:1 1 280px;min-width:0}
+      .uic-da-body{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
       .uic-da-body:empty{display:none}
-      .uic-da--wide .uic-da-body{flex-basis:100%}
       .uic-da-control{display:block;max-width:100%;min-width:0;height:36px;padding:0 12px;border:1px solid ${T.ctl};border-radius:8px;background:${T.fill};color:${T.t1};font:inherit;font-size:14px;box-shadow:none}
       .uic-da-control:hover{background:${T.fillHi}}
       select.uic-da-control{appearance:none;-webkit-appearance:none;padding-right:32px;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M2 4l4 4 4-4' fill='none' stroke='%23b4bde6' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");background-repeat:no-repeat;background-position:right 12px center}
       .uic-da-skill{width:200px}
-      .uic-da-model{width:190px}
       .uic-da-cap{width:200px}
       .uic-da-num{width:72px;text-align:right}
       .uic-da-unit{display:inline-flex;align-items:center;gap:8px;margin:0;font-size:14px;color:${T.t2}}
@@ -1364,7 +1354,11 @@ const VS = (() => {
       .uic-da-mobname{display:flex;flex-direction:column;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:${T.t1};font-weight:600}
       .uic-da-mobname .uic-da-muted{font-size:12px;font-weight:400}
       .uic-da-mobcap{width:112px;flex:0 0 112px;text-align:right}
+      .uic-da-head .uic-da-link{margin-right:-8px}
+      .uic-da-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px}
+      .uic-da-drink{display:flex;flex-wrap:wrap;gap:4px 24px;min-width:0}
       .uic-da-go{display:flex;gap:8px;flex:0 1 auto;min-width:0}
+      .mon.uic-da-off{opacity:.6}
       .uic-da .btn.uic-da-primary,.uic-da .btn.uic-da-stop{display:inline-flex;align-items:center;justify-content:center;height:36px;margin:0;padding:0 16px;border-radius:8px;font:inherit;font-size:14px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;box-shadow:none;transition:background .15s,border-color .15s}
       .uic-da .btn.uic-da-primary{flex:1 1 auto;border:1px solid ${T.blue};background:${T.blue};color:#fff}
       .uic-da .btn.uic-da-primary:hover:not(:disabled){background:${T.blueHi};border-color:${T.blueHi}}
@@ -1372,13 +1366,6 @@ const VS = (() => {
       .uic-da .btn.uic-da-stop{flex:0 0 auto;border:1px solid ${T.badLine};background:transparent;color:${T.bad}}
       .uic-da .btn.uic-da-stop:hover:not(:disabled){background:#2a1a22}
       .uic-da .btn:disabled{cursor:not-allowed;background:${T.fill};border-color:${T.line};color:${T.dim}}
-      .uic-da-advanced{margin:0}
-      .uic-da-advanced>summary{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:4px 0;font-size:13px;font-weight:600;color:${T.t3};cursor:pointer;user-select:none;list-style:none}
-      .uic-da-advanced>summary::-webkit-details-marker{display:none}
-      .uic-da-advanced>summary::before{content:'›';display:inline-block;font-size:16px;line-height:1;transition:transform .15s}
-      .uic-da-advanced[open]>summary::before{transform:rotate(90deg)}
-      .uic-da-advanced>summary:hover{color:${T.t1}}
-      .uic-da-advanced-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));align-items:center;gap:8px 16px;padding:4px 0 0}
       .uic-da-check{display:flex;align-items:center;gap:12px;min-height:32px;margin:0;min-width:0;font-size:14px;color:${T.t2};cursor:pointer}
       .uic-da-check input{appearance:none;-webkit-appearance:none;position:relative;flex:0 0 auto;width:36px;height:20px;margin:0;border-radius:999px;background:#303a60;cursor:pointer;transition:background .15s}
       .uic-da-check input::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:${T.t2};transition:transform .15s,background .15s}
@@ -1397,7 +1384,6 @@ const VS = (() => {
       .uic-da-pick input:checked{background:${T.blue};border-color:${T.blue}}
       .uic-da-pick input:checked::after{content:'';width:9px;height:5px;margin-top:-2px;border:solid #fff;border-width:0 0 2px 2px;transform:rotate(-45deg)}
       .uic-da-pick input:disabled{opacity:.4;cursor:not-allowed}
-      .mon.uic-da-on{background:#121a33;border-color:${T.blue};box-shadow:inset 3px 0 0 ${T.blue}}
       .btn.uic-da-hit{margin-left:4px;padding:3px 10px;white-space:nowrap;font-size:11px;font-weight:600;line-height:1.4;vertical-align:middle;border-radius:8px;background:transparent;border:1px solid ${T.blue};color:${T.link};cursor:pointer}
       .btn.uic-da-hit:hover:not(:disabled){background:${T.blue};color:#fff}
       .btn.uic-da-hit:disabled{border-color:${T.line};color:${T.dim};cursor:not-allowed}
@@ -1405,9 +1391,7 @@ const VS = (() => {
       .mon.uic-da-dead .uic-da-pick{visibility:hidden}
       @media(max-width:600px){
         .uic-da-seg{grid-template-columns:repeat(3,minmax(0,1fr))}
-        .uic-da-select{margin-left:-8px}
-        .uic-da-skill,.uic-da-model,.uic-da-cap{width:100%}
-        .uic-da-body{flex-basis:100%}
+        .uic-da-skill,.uic-da-cap{width:100%}
         .uic-da-go{flex:1 1 100%}
         .mon.uic-da-card{padding-left:36px!important}
         .uic-da-pick{left:2px}
@@ -1427,7 +1411,7 @@ const VS = (() => {
     if (host) new MutationObserver(() => { cards().forEach(decorateCard); refreshBar(); if (modeOf() === 'monster' && !bodyEl.contains(document.activeElement)) drawBody(); else refreshMobGroupCounts(); }).observe(host, { childList: true });
     if (hasSettings) {
       let snap = '';
-      const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'cap', 'mobCaps', 'damageModel', 'delay', 'autoJoin', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
+      const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'cap', 'mobCaps', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
       snap = shown();
       VS.onChange(ID, () => { const now = shown(); if (now === snap) return; snap = now; if (!bar.contains(document.activeElement)) syncControls(); });   // another tab changed it
     }
