@@ -12,6 +12,9 @@
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
  *
+ *   v2.2.6  Quick attack rows: tap a row to select / unselect it (picks any few of them, works on a phone); tap the picture or the name to open that monster;
+ *           a dead row has nothing to select, so a tap anywhere on it opens it. Ctrl / Cmd / Shift + click on the picture or name selects instead of opening.
+ *
  *   v2.2.5  Quick attack: dead kinds are listed in every mode (greyed, "dead", box disabled), not only Per mob; a row that is not ticked says "Not selected" in its
  *           target column (its cap stays readable) and the column updates the moment a tick changes; a dead row shows the EXP cap / Loot cap of its kind (copied from a
  *           living monster of that kind, or one page read for a kind that is all dead) instead of a dash.
@@ -31,7 +34,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.5", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.6", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -1011,7 +1014,7 @@ const VS = (() => {
   }
   function markDead(c) {
     if (isDead(c) && hasPill(c, 'dead')) return;
-    c.classList.add('dead'); setPill(c, 'dead'); c.classList.add('uic-da-dead');
+    c.classList.add('dead'); setPill(c, 'dead'); c.classList.add('uic-da-dead'); setRowTitle(c);
     const cb = c.querySelector('.uic-da-pick input'); if (cb) { cb.checked = false; cb.disabled = true; }
     schedulePlans();
     const left = [...document.querySelectorAll('.pill')].find((p) => /^Left:\s*[\d,]+$/i.test(p.textContent.trim()));
@@ -1441,6 +1444,7 @@ const VS = (() => {
     drawBody();
   }
 
+  function setRowTitle(c) { c.title = isDead(c) ? 'Tap to open' : 'Tap to select · tap the picture or name to open'; }
   function decorateCard(c) {
     if (c.dataset.uicDa) return;
     const mid = midOf(c); if (!mid) return;
@@ -1449,15 +1453,18 @@ const VS = (() => {
     const cb = el('input', { type: 'checkbox', title: 'Select for Attack selected', 'aria-label': 'Select ' + nameOf(c) }); cb.disabled = dead; cb.checked = !dead && !offSet.has(mid);
     cb.addEventListener('change', () => { refreshBar(); refreshMobGroupCounts(); });
     c.insertBefore(el('label', { class: 'uic-da-pick', title: 'Select for Attack selected' }, cb), c.firstChild);
-    // Click the row = open that monster (what the Fight button did). Ctrl / Cmd / Shift + click = tick or untick it for Attack. The real tick box stays for the
+    // Tap the row = select / unselect it for Attack (works on a phone). Tap the picture or the name = open that monster (what the Fight button did). A dead row cannot
+    // be selected, so a tap anywhere on it opens it. Ctrl / Cmd / Shift + click on the picture or name selects instead of opening. The real tick box stays for the
     // keyboard and screen readers (Space), but is invisible.
     cb.addEventListener('focus', () => { try { if (cb.matches(':focus-visible')) c.classList.add('uic-da-focus'); } catch (_) { /* older browser: no ring */ } });
     cb.addEventListener('blur', () => c.classList.remove('uic-da-focus'));
-    c.title = 'Click to open · Ctrl-click to select';
+    setRowTitle(c);
     c.addEventListener('click', (e) => {
       if (e.target.closest('a,button,input,label,select')) return;
       const sel = window.getSelection && window.getSelection(); if (sel && !sel.isCollapsed && c.contains(sel.anchorNode)) return;     // dragging to copy its text is not a click
-      if (e.ctrlKey || e.metaKey || e.shiftKey) { if (!cb.disabled) { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); } return; }
+      const openZone = !!e.target.closest('img, .uic-da-nm');                    // the picture and the name (with its pills) open the monster
+      const pick = !cb.disabled && (openZone ? (e.ctrlKey || e.metaKey || e.shiftKey) : true);
+      if (pick) { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); return; }
       const go = c.querySelector('a[href*="dgmid="]'); if (go) go.click();
     });
     tidyCard(c);
@@ -1585,6 +1592,7 @@ const VS = (() => {
       .mon.uic-da-card{--veil:transparent;--ring:transparent;position:relative;padding-right:128px!important;cursor:pointer;box-shadow:inset 0 0 0 2px var(--ring),inset 0 0 0 999px var(--veil);transition:transform .08s ease-out;content-visibility:auto;contain-intrinsic-block-size:auto 76px}
       @media(hover:hover){.mon.uic-da-card:hover{--veil:rgba(255,255,255,.05)}.mon.uic-da-sel:hover{--veil:rgba(138,162,255,.2)}}
       .mon.uic-da-card:active{transform:scale(.99)}
+      @media(hover:hover){.mon.uic-da-card:not(.uic-da-dead) .uic-da-nm:hover{text-decoration:underline}}
       .mon.uic-da-card .statpill{transition:none}
       .mon.uic-da-sel{--ring:${T.ring};--veil:rgba(138,162,255,.14)}
       .mon.uic-da-focus{outline:2px solid ${T.focus};outline-offset:2px}
