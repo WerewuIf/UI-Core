@@ -12,12 +12,18 @@
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
  *
+ *   v2.2.3  Quick attack rows: a TARGET column on the right edge of every row (rule label, cap in short form like 6M, attack) instead of a line under the HP;
+ *           ATK / DEF / EXP per dmg share the line with the HP text; Fight and Hit buttons and the blue tick badge are gone: click a row to open that monster,
+ *           Ctrl / Cmd / Shift + click to tick it for Attack (the kind boxes and Select all / none still work), and the unticked rows are remembered per page across
+ *           reloads; Joined / Not joined / Dead pill on the name line; Per mob keeps all-dead kinds so their cap can be set for the next dungeon;
+ *           the panel sits under UI Cleanup's Total / Left / Loot All bar.
+ *
  * Needs Core 3.20+ (modules, drag-to-rearrange lists, hidden fields): Addons panel > Visuals > Options shows ONE switch per module, with that
  * module's own options under it. A module that is off does not load, and the whole addon is skipped on a page where no module is on.
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.2", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.3", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -823,7 +829,8 @@ const VS = (() => {
   /* --------------------------------------------------------------- helpers */
   const NF = new Intl.NumberFormat();
   const fmt = (n) => NF.format(Math.max(0, Math.floor(Number(n) || 0)));
-  const compact = (n) => (Core && Core.compact ? Core.compact(n) : fmt(n));
+  const shortNum = (n) => { n = Math.floor(Number(n) || 0); const u = [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']].find((x) => n >= x[0]); return u ? String(Math.round(n / u[0] * 100) / 100) + u[1] : String(n); };
+  const compact = (n) => (Core && Core.compact ? Core.compact(n) : shortNum(n));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const params = new URLSearchParams(location.search);
   const instanceId = params.get('instance_id') || '';
@@ -960,11 +967,26 @@ const VS = (() => {
     return parsed > 0 ? parsed : Infinity;
   }
 
-  function setPill(c, text) {
-    let p = pills(c).find((x) => /^(joined|not joined|dead)$/i.test(x.textContent.trim()));
-    if (!p) { const row = c.querySelector('.row'); if (!row) return; p = el('span', { class: 'pill' }); row.append(p); }
-    p.textContent = text.charAt(0).toUpperCase() + text.slice(1);      // the site writes "Joined" / "Dead"
+  /* The status pill (Joined / Not joined / Dead) lives on the name line, to the right of the name. The site only draws "Joined" / "Dead", on its own line:
+     that pill is moved up, and a "Not joined" one is made for a monster you have not joined, so every row says where it stands. */
+  const STATE_RE = /^(joined|not joined|dead)$/i;
+  const nameBoxOf = (c) => c.querySelector('div[style*="font-weight:700"], div[style*="font-weight: 700"]');
+  function paintState(c, text) {
+    const box = nameBoxOf(c); if (!box) return;
+    let p = pills(c).find((x) => STATE_RE.test(x.textContent.trim()));
+    const want = text || (isDead(c) ? 'dead' : p ? p.textContent.trim() : 'not joined');
+    const word = want.charAt(0).toUpperCase() + want.slice(1).toLowerCase();       // the site writes "Joined" / "Dead"
+    if (!p) p = el('span', { class: 'pill' });
+    const oldHome = p.parentNode;
+    p.classList.add('uic-da-state'); p.dataset.state = word.toLowerCase().replace(' ', '-');
+    if (p.textContent !== word) p.textContent = word;
+    box.classList.add('uic-da-nm');
+    if (p.parentNode !== box) {
+      box.append(p);
+      if (oldHome && oldHome !== box && !oldHome.querySelector('a, button, input, .pill') && !oldHome.textContent.trim()) oldHome.style.display = 'none';   // the empty line it left behind
+    }
   }
+  const setPill = (c, text) => paintState(c, text);
   function paintHp(c, hp) {
     if (!hp || typeof hp.value === 'undefined') return;
     const max = Number(hp.max) || 0, val = Math.max(0, Number(hp.value) || 0);
@@ -976,6 +998,7 @@ const VS = (() => {
     if (isDead(c) && hasPill(c, 'dead')) return;
     c.classList.add('dead'); setPill(c, 'dead'); c.classList.add('uic-da-dead');
     const cb = c.querySelector('.uic-da-pick input'); if (cb) { cb.checked = false; cb.disabled = true; }
+    schedulePlans();
     const left = [...document.querySelectorAll('.pill')].find((p) => /^Left:\s*[\d,]+$/i.test(p.textContent.trim()));
     if (left) { const n = parseInt(left.textContent.replace(/[^\d]/g, ''), 10) || 0; left.textContent = 'Left: ' + Math.max(0, n - 1); }
     refreshBar();
@@ -1199,6 +1222,13 @@ const VS = (() => {
   /* -------------------------------------------------------------------- UI */
   let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, bodyEl = null, kindsEl = null, toggleBtn = null;
   const checks = {};
+  // Which rows are unticked is remembered per page (a reload, or opening a monster and coming back, keeps it). New monsters start ticked.
+  const selKey = 'uic_da_off_' + location.pathname + location.search;
+  let offSet = new Set(); try { offSet = new Set(JSON.parse(localStorage.getItem(selKey)) || []); } catch (_) { /* storage unavailable: nothing remembered */ }
+  function saveSelection() {
+    const off = cards().filter((c) => { const cb = c.querySelector('.uic-da-pick input'); return cb && !cb.disabled && !cb.checked; }).map(midOf);
+    try { if (off.length) localStorage.setItem(selKey, JSON.stringify(off)); else localStorage.removeItem(selKey); } catch (_) { /* nothing remembered */ }
+  }
   const infoCache = new Map();     // monster id -> its battle page numbers (EXP cap, loot cap, your damage), or false when unreadable
   const picked = () => cards().filter((c) => { const cb = c.querySelector('.uic-da-pick input'); return cb && cb.checked && !isDead(c); });
 
@@ -1219,13 +1249,13 @@ const VS = (() => {
     attackBtn.textContent = !n ? 'Select monsters' : total === 1 ? 'Attack 1 monster' : n === total ? 'Attack all ' + n : 'Attack ' + n + ' of ' + total;
     attackBtn.disabled = run.on || n === 0;
     stopBtn.disabled = !run.on;
-    document.querySelectorAll('.uic-da-hit').forEach((b) => { b.disabled = run.on || isDead(b.closest('.mon')); });
-    cards().forEach((c) => { const cb = c.querySelector('.uic-da-pick input'); c.classList.toggle('uic-da-off', !!(cb && !cb.checked && !cb.disabled)); c.classList.toggle('uic-da-sel', !!(cb && cb.checked && !cb.disabled)); });
-    refreshMobGroupCounts();
+    cards().forEach((c) => { const cb = c.querySelector('.uic-da-pick input'); c.classList.toggle('uic-da-sel', !!(cb && cb.checked && !cb.disabled)); });
+    refreshMobGroupCounts(); saveSelection();
   }
 
   /* ------------------------------------------------------------- row plan
-     Every living row says what the current stop rule means for THAT monster, in one line under its HP: the cap it stops at and the attack Eco would use.
+     Every row has a TARGET column on its right edge: the rule's label (EXP cap / Loot cap / Your cap), the cap, and one line saying which attack Eco would use.
+     A dead row keeps its column (the cap it would have, and "Skipped") so caps can still be read, and set per kind for the next dungeon.
      A white tick on the HP bar marks where the cap falls: if the green HP ends before the tick, the cap needs more damage than the monster has left. */
   const hpOf = (c) => { const t = hpTextEl(c), m = t && /([\d,]+)\s*\/\s*([\d,]+)/.exec(t.textContent); return m ? { now: Number(m[1].replace(/,/g, '')), max: Number(m[2].replace(/,/g, '')) } : null; };
   const learnedFor = (name) => { const h = loadAttackHistory()[norm(name) || '__unknown__']; return !!(h && Object.values(h).some((v) => v && v.length)); };
@@ -1258,21 +1288,36 @@ const VS = (() => {
     const a = pickAttack(name, STARTING_ATTACK_ID, stamina, hpNow != null ? Math.min(need, hpNow) : need, damageModelOf());
     return a ? { text: (learnedFor(name) ? '' : 'Learning: ') + a.label, tone: '' } : { text: 'Out of stamina', tone: 'warn' };
   }
+  // A row is opened by clicking it, so the Fight link is hidden (kept in the page: the other scripts and midOf() still read its dgmid), the empty line it
+  // leaves is hidden too, and the ATK / DEF / EXP row moves up onto the same line as the HP text.
+  function tidyCard(c) {
+    const fight = c.querySelector('a.btn[href*="dgmid="]') || c.querySelector('a[href*="dgmid="]');
+    if (fight && !fight.classList.contains('uic-da-fight')) {
+      fight.classList.add('uic-da-fight');
+      const w = fight.parentNode;
+      if (w && w !== c && w.children.length === 1 && w.textContent.trim() === fight.textContent.trim()) w.style.display = 'none';
+    }
+    const row = c.querySelector('.statrow'), hp = hpTextEl(c);
+    if (row && hp && hp.parentNode && !c.querySelector('.uic-da-hpline')) { const line = el('div', { class: 'uic-da-hpline' }); hp.before(line); line.append(hp, row); }
+  }
   function paintPlan(c) {
     let box = c._uicPlan;
-    if (isDead(c)) { if (box) box.remove(); c._uicPlan = null; const u = c.querySelector('.uic-da-tick'); if (u) u.remove(); return; }
-    const cf = capFor(c), pl = planFor(c, cf), hp = hpOf(c);
+    paintState(c);
+    const dead = isDead(c);
+    let cf = capFor(c); if (dead && cf.wait) cf = { label: cf.label, val: '–', cap: null };        // a dead monster's battle page is not read
+    const pl = dead ? { text: 'Skipped', tone: '' } : planFor(c, cf), hp = hpOf(c);
     if (!box || !box.isConnected) {
       box = c._uicPlan = el('div', { class: 'uic-da-plan' }, el('span', { class: 'uic-da-pl' }), el('b', { class: 'uic-da-pv' }), el('em', { class: 'uic-da-pn' }));
-      const t = hpTextEl(c); if (t) t.after(box); else c.append(box);
+      c.append(box);        // absolutely placed on the row's right edge (see the CSS), so it does not depend on how the site nests the row
     }
+    tidyCard(c);
     box.children[0].textContent = cf.label; box.children[1].textContent = cf.val; box.children[2].textContent = pl.text;
     box.children[2].className = 'uic-da-pn' + (pl.tone ? ' ' + pl.tone : '');
     const bar = c.querySelector('.bar');
     if (bar) {
       let u = bar.querySelector('.uic-da-tick');
       const pct = cf.cap && hp && hp.max ? cf.cap / hp.max * 100 : null;
-      if (pct == null || pct >= 100) { if (u) u.remove(); }
+      if (dead || pct == null || pct >= 100) { if (u) u.remove(); }
       else { if (!u) { u = el('u', { class: 'uic-da-tick', 'aria-hidden': 'true' }); bar.append(u); } u.style.left = pct.toFixed(1) + '%'; }
     }
   }
@@ -1295,22 +1340,26 @@ const VS = (() => {
   }
 
   // The kinds grid: one cell per kind of monster that is still alive. Its box ticks / unticks every monster of that kind (a dash = some of them).
-  // In Per mob mode the same cell also holds that kind's damage cap.
+  // In Per mob mode the same cell also holds that kind's damage cap, and a kind that is all dead stays (greyed, "dead") so its cap can still be set
+  // for the next dungeon: caps are saved by monster name.
   const kindEls = new Map();
+  let noneEl = null;
   const aliveOf = (key) => cards().filter((c) => norm(nameOf(c)) === key && !isDead(c));
   const isTicked = (c) => { const cb = c.querySelector('.uic-da-pick input'); return !!(cb && cb.checked); };
   function refreshMobGroupCounts() {
     kindEls.forEach(({ box, count, chip }, key) => {
       const a = aliveOf(key), n = a.filter(isTicked).length;
-      count.textContent = n + '/' + a.length;
-      box.checked = n > 0 && n === a.length; box.indeterminate = n > 0 && n < a.length;
-      chip.classList.toggle('on', n > 0); chip.hidden = a.length === 0;
+      const gone = a.length === 0;
+      count.textContent = gone ? 'dead' : n + '/' + a.length;
+      box.disabled = gone; box.checked = n > 0 && n === a.length; box.indeterminate = n > 0 && n < a.length;
+      chip.classList.toggle('on', n > 0); chip.classList.toggle('gone', gone); chip.hidden = gone && modeOf() !== 'monster';
     });
+    if (noneEl) noneEl.hidden = [...kindEls.values()].some((k) => !k.chip.hidden);
   }
   function drawKinds() {
     if (!kindsEl) return;
     const groups = new Map();
-    cards().forEach((c) => { if (isDead(c)) return; const nm = nameOf(c), k = norm(nm); if (!groups.has(k)) groups.set(k, nm); });
+    cards().forEach((c) => { const nm = nameOf(c), k = norm(nm); if (!groups.has(k)) groups.set(k, nm); });
     const saved = mobCaps(), kids = [];
     kindEls.clear();
     groups.forEach((name, k) => {
@@ -1327,7 +1376,8 @@ const VS = (() => {
       kindEls.set(k, { box, count, chip });
       kids.push(chip);
     });
-    kindsEl.replaceChildren(...(kids.length ? kids : [el('div', { class: 'uic-da-muted uic-da-none' }, 'No monsters left to attack.')]));
+    noneEl = el('div', { class: 'uic-da-muted uic-da-none' }, 'No monsters left to attack.'); noneEl.hidden = true;
+    kindsEl.replaceChildren(...kids, noneEl);
     refreshMobGroupCounts();
   }
   // The part of the panel that depends on the selected stop rule.
@@ -1370,15 +1420,25 @@ const VS = (() => {
     const mid = midOf(c); if (!mid) return;
     c.dataset.uicDa = '1'; c.classList.add('uic-da-card');
     const dead = isDead(c);
-    const cb = el('input', { type: 'checkbox', title: 'Select for Attack selected', 'aria-label': 'Select ' + nameOf(c) }); cb.disabled = dead; cb.checked = !dead;
+    const cb = el('input', { type: 'checkbox', title: 'Select for Attack selected', 'aria-label': 'Select ' + nameOf(c) }); cb.disabled = dead; cb.checked = !dead && !offSet.has(mid);
     cb.addEventListener('change', () => { refreshBar(); refreshMobGroupCounts(); });
     c.insertBefore(el('label', { class: 'uic-da-pick', title: 'Select for Attack selected' }, cb), c.firstChild);
-    c.addEventListener('click', (e) => { if (e.target.closest('a,button,input,label,select')) return; if (!cb.disabled) { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); } });
-    const fight = c.querySelector('a[href*="dgmid="]');
-    const btn = el('button', { class: 'btn uic-da-hit', type: 'button', title: 'Attack this monster with the panel\'s attack and stop rule', onclick: (e) => { e.preventDefault(); attackMonsters([mid]); } }, 'Hit');
-    if (dead) { btn.disabled = true; c.classList.add('uic-da-dead'); }
-    if (fight && fight.parentNode) fight.after(btn); else c.append(btn);
+    // Click the row = open that monster (what the Fight button did). Ctrl / Cmd / Shift + click = tick or untick it for Attack. The real tick box stays for the
+    // keyboard and screen readers (Space), but is invisible.
+    cb.addEventListener('focus', () => { try { if (cb.matches(':focus-visible')) c.classList.add('uic-da-focus'); } catch (_) { /* older browser: no ring */ } });
+    cb.addEventListener('blur', () => c.classList.remove('uic-da-focus'));
+    c.title = 'Click to open · Ctrl-click to select';
+    c.addEventListener('click', (e) => {
+      if (e.target.closest('a,button,input,label,select')) return;
+      const sel = window.getSelection && window.getSelection(); if (sel && !sel.isCollapsed && c.contains(sel.anchorNode)) return;     // dragging to copy its text is not a click
+      if (e.ctrlKey || e.metaKey || e.shiftKey) { if (!cb.disabled) { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); } return; }
+      const go = c.querySelector('a[href*="dgmid="]'); if (go) go.click();
+    });
+    tidyCard(c);
+    if (dead) c.classList.add('uic-da-dead');
   }
+  // UI Cleanup may build its loot bar after this panel: keep the order heading, loot bar, Quick attack, monsters.
+  function keepUnderLootBar() { const lb = document.getElementById('dungeon-loc-loot-bar'); if (lb && bar && lb.parentNode === bar.parentNode && lb.nextElementSibling !== bar) lb.after(bar); }
   function selectWhere(fn) { cards().forEach((c) => { const cb = c.querySelector('.uic-da-pick input'); if (cb) cb.checked = !cb.disabled && !isDead(c) && fn(c); }); refreshBar(); refreshMobGroupCounts(); }
 
   function build() {
@@ -1416,7 +1476,8 @@ const VS = (() => {
       statusEl);
     // Same spot as the old Veyra addon: inside the Monsters panel, right under its heading (the list stays on screen).
     const host = list[0].closest('.panel'), head = host && host.querySelector(':scope > .h');
-    if (head) head.after(bar); else if (host) host.prepend(bar); else first.parentNode.insertBefore(bar, first);
+    const lootBar = document.getElementById('dungeon-loc-loot-bar');          // UI Cleanup's Total / Left / Loot All bar goes in the same spot
+    if (lootBar && lootBar.parentNode === host) lootBar.after(bar); else if (head) head.after(bar); else if (host) host.prepend(bar); else first.parentNode.insertBefore(bar, first);
     list.forEach(decorateCard);
     syncControls(); refreshBar(); refreshMobGroupCounts();
     return true;
@@ -1471,12 +1532,11 @@ const VS = (() => {
       .uic-da-segbtn{appearance:none;-webkit-appearance:none;margin:0;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:${T.t2};font:inherit;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap;cursor:pointer;transition:background .15s,color .15s}
       .uic-da-segbtn:hover{background:${T.fillHi};color:#fff}
       .uic-da-segbtn.on{background:${T.active};color:${T.t1};box-shadow:inset 0 0 0 1px ${T.ctl}}
-      .uic-da-segbtn:focus-visible,.uic-da-link:focus-visible,.uic-da-control:focus-visible,.uic-da-check input:focus-visible,.uic-da .btn:focus-visible,.uic-da-pick input:focus-visible,.btn.uic-da-hit:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
+      .uic-da-segbtn:focus-visible,.uic-da-link:focus-visible,.uic-da-control:focus-visible,.uic-da-check input:focus-visible,.uic-da .btn:focus-visible,.uic-da-pick input:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
       .uic-da-control{display:block;max-width:100%;min-width:0;height:36px;padding:0 12px;border:1px solid ${T.ctl};border-radius:8px;background:${T.fill};color:${T.t1};font:inherit;font-size:14px;box-shadow:none}
       .uic-da-control:hover{background:${T.fillHi}}
       select.uic-da-control{appearance:none;-webkit-appearance:none;padding-right:32px;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M2 4l4 4 4-4' fill='none' stroke='%23b4bde6' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");background-repeat:no-repeat;background-position:right 12px center}
       .uic-da-muted{font-size:13px;color:${T.t3}}
-      .mon.uic-da-off{opacity:.6}
       .uic-da .btn.uic-da-primary:hover:not(:disabled){background:${T.blueHi};border-color:${T.blueHi}}
       .uic-da .btn.uic-da-primary b{font-weight:700}
       .uic-da .btn.uic-da-stop:hover:not(:disabled){background:#2a1a22}
@@ -1489,38 +1549,48 @@ const VS = (() => {
       .uic-da-status:empty{display:none}
       .uic-da-status.ok{color:${T.ok};border-color:${T.okLine}}
       .uic-da-status.bad{color:${T.bad};border-color:${T.badLine}}
-      /* One tick box per monster in a gutter of its own. The padding is !important because other Visuals / UI-cleanup rules also set
-         .mon { padding: 8px !important }: without it the gutter collapses and the box lands on the monster's picture. */
-      /* No gutter any more: the tick is a small badge on the portrait's corner, shown when selected (or on hover / focus). A selected row is tinted and ringed. */
-      .mon.uic-da-card{position:relative;cursor:pointer}
-      .mon.uic-da-sel{background:${T.tint}!important;box-shadow:inset 0 0 0 2px ${T.ring}!important}
-      .uic-da-pick{position:absolute;left:40px;top:40px;z-index:1;display:flex;align-items:center;justify-content:center;width:22px;height:22px;margin:0;padding:0;cursor:pointer}
-      .uic-da-pick input{appearance:none;-webkit-appearance:none;display:grid;place-content:center;width:20px;height:20px;margin:0;cursor:pointer;background:${T.card};border:2px solid ${T.ctl};border-radius:6px;transition:background .12s,border-color .12s}
-      .uic-da-pick input:not(:checked){opacity:0}
-      .mon:hover .uic-da-pick input:not(:checked):not(:disabled),.uic-da-pick input:focus-visible{opacity:1}
-      .uic-da-pick input:hover:not(:disabled){border-color:${T.link}}
-      .uic-da-pick input:checked{background:${T.ring};border-color:${T.ring}}
-      .uic-da-pick input:checked::after{content:'';width:9px;height:5px;margin-top:-2px;border:solid ${T.bg};border-width:0 0 2px 2px;transform:rotate(-45deg)}
-      .uic-da-plan{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;margin-top:4px;font-size:12px;line-height:1.3;color:${T.t3};font-variant-numeric:tabular-nums}
-      .uic-da-pv{font-size:13px;font-weight:700;color:${T.t1}}
-      .uic-da-pn{font-style:normal}
-      .uic-da-pn.over{color:${T.link}}
-      .uic-da-pn.warn{color:${T.amber}}
       .mon .bar{position:relative}
       .uic-da-tick{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;border-radius:1px;background:${T.t1};pointer-events:none}
-      .uic-da-pick input:disabled{opacity:.4;cursor:not-allowed}
-      .btn.uic-da-hit{margin-left:4px;padding:3px 10px;white-space:nowrap;font-size:11px;font-weight:600;line-height:1.4;vertical-align:middle;border-radius:8px;background:${T.fill};border:1px solid ${T.line};color:${T.t1};cursor:pointer}
-      .btn.uic-da-hit:hover:not(:disabled){background:${T.fillHi}}
-      .btn.uic-da-hit:disabled{border-color:${T.line};color:${T.dim};cursor:not-allowed}
-      .mon.uic-da-dead{opacity:.55}
-      .mon.uic-da-dead .uic-da-pick{visibility:hidden}
+      /* ---- a row IS the control: click anywhere on it (not on Fight / Hit) to select it ----
+         The real tick box is kept for the keyboard and screen readers, but invisible. Hover and selection are a translucent veil + ring drawn inside the row (no tick badge),
+         so they work on whatever background the game / UI Cleanup gives .mon. The padding-right is !important and two classes deep so UI Cleanup's
+         .mon { padding: 8px !important } cannot take the target column's space back. */
+      .uic-da-pick{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip:rect(0 0 0 0);opacity:0;pointer-events:none}
+      .mon.uic-da-card{--veil:transparent;--ring:transparent;position:relative;padding-right:128px!important;cursor:pointer;box-shadow:inset 0 0 0 2px var(--ring),inset 0 0 0 999px var(--veil);transition-property:box-shadow,transform;transition-duration:.15s;transition-timing-function:ease-out}
+      @media(hover:hover){.mon.uic-da-card:hover{--veil:rgba(255,255,255,.05)}.mon.uic-da-sel:hover{--veil:rgba(138,162,255,.2)}}
+      .mon.uic-da-card:active{transform:scale(.99)}
+      .mon.uic-da-sel{--ring:${T.ring};--veil:rgba(138,162,255,.14)}
+      .mon.uic-da-focus{outline:2px solid ${T.focus};outline-offset:2px}
+      /* ---- the target column, on the row's right edge: what the stop rule means for THIS monster (label, cap, attack) ---- */
+      .uic-da-plan{position:absolute;right:12px;top:50%;transform:translateY(-50%);width:108px;display:flex;flex-direction:column;align-items:flex-end;margin:0;text-align:right;line-height:1.25;font-variant-numeric:tabular-nums;pointer-events:none}
+      .uic-da-pl,.uic-da-pn{font-size:11px;font-style:normal;color:${T.t3};overflow-wrap:anywhere}
+      .uic-da-pv{font-size:13px;font-weight:700;color:${T.t1};overflow-wrap:anywhere}
+      .uic-da-pn.over{color:${T.link}}
+      .uic-da-pn.warn{color:${T.amber}}
+      .uic-da-dead .uic-da-pv{color:${T.t3}}
+      /* Fight link hidden (the row opens the monster); the ATK / DEF / EXP row shares the line with the HP text */
+      .mon .uic-da-fight{display:none!important}
+      .mon.uic-da-card .uic-da-hpline{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin:4px 0 0}
+      .mon.uic-da-card .uic-da-hpline>.muted,.mon.uic-da-card .uic-da-hpline>.statrow{margin:0!important}
+      .mon.uic-da-card{min-height:60px}
+      /* The portrait is taken out of the flow and centred on the row, so it stays centred however the game nests the card; the padding-left makes room for it. */
+      .mon.uic-da-card{padding-left:64px!important}
+      .mon.uic-da-card>img{position:absolute;left:8px;top:50%;transform:translateY(-50%);width:44px!important;height:44px!important;margin:0!important;object-fit:cover;border-radius:6px}
+      /* ---- Joined / Not joined / Dead: on the name line, right of the name ---- */
+      .mon .uic-da-nm{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+      .mon .uic-da-state{flex:none;margin:0!important;padding:1px 8px;border-radius:999px;background:${T.fill};border:1px solid ${T.line};font-size:11px;font-weight:600;line-height:1.5;white-space:nowrap;color:${T.t3}}
+      .mon .uic-da-state[data-state=joined]{color:${T.ok};border-color:${T.okLine}}
+      .mon .uic-da-state[data-state=dead]{color:${T.dim}}
+      .uic-da-kind.gone{opacity:.6}
       @media(max-width:600px){
+        .mon.uic-da-card{padding-right:104px!important}
+        .uic-da-plan{width:88px;right:8px}
         .uic-da-segbtn{padding:4px 2px;font-size:12px}
         .uic-da-body,.uic-da-drink,.uic-da-kinds.caps{grid-template-columns:minmax(0,1fr)}
         .uic-da-kind{padding-left:8px;gap:6px}
         .uic-da-kinds:not(.caps) .uic-da-kname{white-space:normal;overflow:visible;line-height:1.2;overflow-wrap:anywhere}
       }
-      @media(prefers-reduced-motion:reduce){.uic-da *{transition:none!important}}
+      @media(prefers-reduced-motion:reduce){.uic-da *,.mon.uic-da-card{transition:none!important}.mon.uic-da-card:active{transform:none!important}}
     `;
     (document.head || document.documentElement).appendChild(s);
   }
@@ -1532,13 +1602,14 @@ const VS = (() => {
     if (!build()) return;
     // Rows the page adds later (or redraws) get their controls too.
     const host = cards()[0] && cards()[0].parentNode;
-    if (host) new MutationObserver(() => { cards().forEach(decorateCard); if (!kindsEl.contains(document.activeElement)) drawKinds(); refreshBar(); schedulePlans(); ensureInfo(); }).observe(host, { childList: true });
+    if (host) new MutationObserver(() => { cards().forEach(decorateCard); if (!kindsEl.contains(document.activeElement)) drawKinds(); refreshBar(); schedulePlans(); ensureInfo(); keepUnderLootBar(); }).observe(host, { childList: true });
     if (hasSettings) {
       let snap = '';
       const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'cap', 'mobCaps', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
       snap = shown();
       VS.onChange(ID, () => { const now = shown(); if (now === snap) return; snap = now; if (!bar.contains(document.activeElement)) syncControls(); });   // another tab changed it
     }
+    keepUnderLootBar(); setTimeout(keepUnderLootBar, 1500);
     window.addEventListener('beforeunload', () => { run.stop = true; });
     window.__uicDungeonAttack = { run, get last() { return DBG.last; }, attack: attackMonsters, build, lookup, pickAttack, loadAttackHistory, damageModelOf };
   }
