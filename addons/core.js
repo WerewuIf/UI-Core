@@ -3515,10 +3515,16 @@
     if (key in cur ? sameJ(cur[key], value) : sameJ(settingsGet(id, key), value)) return;   // nothing would change
     cur[key] = cloneJ(value); valStore.set(all);
   }
-  function settingsReset(id, key) {
+  // settingsReset(id) clears every saved value of an addon; settingsReset(id, key) one value. The options window passes keepHidden: values of
+  // fields it does not draw (hidden: true, e.g. a panel that keeps its own settings) are not the window's to reset, so they stay.
+  function settingsReset(id, key, keepHidden) {
     const all = valStore.get() || {};
     if (!all[id]) return;
-    if (key === undefined) delete all[id]; else { delete all[id][key]; if (!Object.keys(all[id]).length) delete all[id]; }
+    if (key === undefined) {
+      const keep = {};
+      if (keepHidden) ((schemaOf(id) || {}).fields || []).forEach((f) => { if (f.key && f.hidden && f.key in all[id]) keep[f.key] = all[id][f.key]; });
+      if (Object.keys(keep).length) all[id] = keep; else delete all[id];
+    } else { delete all[id][key]; if (!Object.keys(all[id]).length) delete all[id]; }
     valStore.set(all);
   }
   function settingsList(id, key) {
@@ -3584,108 +3590,161 @@
   function pageReset(id) { const all = ruleStore.get() || {}; if (all[id]) { delete all[id]; ruleStore.set(all); } }
 
   // ---- the options window
+  // Look: one quiet surface per list with hairline dividers (no box around every row), a real switch instead of a bare checkbox,
+  // sentence-case text (no all-caps labels), "more space around a group than inside it", and the long page list kept behind one line.
   ui.css('options', `
-    .core-opt-sec{margin:0 0 20px}
-    .core-opt-h{display:flex;align-items:center;gap:10px;font:800 12px Arial,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#8fa2d8;margin:0 0 8px}
-    .core-opt-h .core-spacer{flex:1 1 auto}
-    .core-opt-link{background:none;border:none;color:#7fa6ff;cursor:pointer;font:700 12px Arial,sans-serif;text-transform:none;letter-spacing:0;padding:0}
-    .core-opt-link:hover{text-decoration:underline}
-    .core-opt-row{display:flex;align-items:center;gap:10px;padding:9px 10px;background:#11192d;border:1px solid rgba(255,255,255,.06);border-radius:12px;margin-bottom:8px}
-    .core-opt-main{flex:1 1 auto;min-width:0}
-    .core-opt-lab{font-weight:700}
-    .core-opt-row input[type=checkbox]{width:18px;height:18px;flex:0 0 auto;cursor:pointer;accent-color:#5b7cff}
-    .core-opt-row .core-input{width:140px;flex:0 0 auto}
-    .core-opt-list .core-opt-row{padding:6px 8px;margin-bottom:6px}
-    .core-opt-ico{width:22px;text-align:center;flex:0 0 auto}
-    .core-opt-row.off .core-opt-lab,.core-opt-row.off .core-opt-ico{opacity:.45}
-    .core-opt-mv{display:flex;gap:4px;flex:0 0 auto}
-    .core-opt-mv button{width:30px;height:30px;border:none;border-radius:8px;background:#222d49;color:#fff;cursor:pointer;font-size:12px}
-    .core-opt-mv button:hover:not(:disabled){background:#2f3f6b}
-    .core-opt-mv button:disabled{opacity:.25;cursor:default}
-    .core-opt-pages{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:6px}
-    .core-opt-pg{display:flex;align-items:center;gap:8px;padding:7px 9px;background:#11192d;border:1px solid rgba(255,255,255,.06);border-radius:10px;cursor:pointer;font-size:13px}
-    .core-opt-pg input{width:16px;height:16px;accent-color:#5b7cff;cursor:pointer}
-    .core-opt-pg.off{opacity:.55}
-    .core-opt-det{margin-top:6px;background:#11192d;border:1px solid rgba(255,255,255,.06);border-radius:10px;padding:4px 9px}
-    .core-order-det{margin-top:6px}
-    .core-order-det>summary{display:flex;align-items:center;justify-content:space-between;gap:8px}
-    .core-opt-det>summary{cursor:pointer;font-weight:700;font-size:11px;padding:5px 0;color:#cfd8f6}
-    .core-pg-sum{margin:0 0 6px;font-size:12px}
-    .core-pg-meter{height:6px;margin:0 0 12px;border-radius:999px;background:#0d1322;border:1px solid #2b3859;overflow:hidden}
-    .core-pg-meter i{display:block;height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#3657a7,#4b6dd0);transition:width .2s ease}
-    .core-pg-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:8px;align-items:start}
-    .core-pg-group{margin:0;padding:9px 11px 10px}
-    .core-pg-group .core-mod-head{padding:0 0 8px}
-    .core-pg-group .core-mod-head .core-pill{margin-left:auto;flex:0 0 auto}
-    .core-chips{display:flex;flex-wrap:wrap;gap:6px}
-    .core-chip{border:1px solid #2b3859;background:#0d1322;color:#8f9bc2;border-radius:999px;padding:5px 10px;font:700 11.5px Arial,sans-serif;cursor:pointer;margin:0;transition:color .12s,border-color .12s,background .12s}
-    .core-chip:hover{color:#fff;border-color:#3d4f80}
-    .core-chip.on{background:linear-gradient(135deg,#3657a7,#4b6dd0);border-color:transparent;color:#fff}
-    .core-chip:focus-visible,.core-pg-group input:focus-visible{outline:2px solid #6ea8ff;outline-offset:2px}
-    .core-opt-row.core-placeholder{opacity:.35;border:1px dashed rgba(110,168,255,.6)}
-    .core-ghost.core-opt-row{padding:6px 8px;background:#17213a}
-    .core-mod{background:#11192d;border:1px solid rgba(255,255,255,.06);border-radius:10px;padding:6px 9px;margin-bottom:5px}
-    .core-mod.off{opacity:.6}
-    .core-mod-head{display:flex;align-items:center;gap:8px;cursor:pointer;padding:2px}
-    .core-mod-head input{width:16px;height:16px;flex:0 0 auto;cursor:pointer;accent-color:#5b7cff}
-    .core-mod-title{font-weight:800}
-    .core-mod-pages{font-size:10.5px;color:#8fa2d8;margin-top:1px}
-    .core-mod-body{margin-top:5px;padding-left:24px}
-    .core-mod.off .core-mod-body{display:none}
+    .core-set{--set-bg:rgba(255,255,255,.045);--set-line:rgba(255,255,255,.07);--set-text:#eef3ff;--set-sub:#a9b6dc;--set-faint:#94a2cc;--set-on:#4b6dd0;--set-off:#66749f;--set-ring:#6ea8ff;
+      display:flex;flex-direction:column;gap:24px;font:14px/1.4 Arial,sans-serif;color:var(--set-text)}
+    .core-set-intro{margin:0;max-width:72ch;color:var(--set-sub);font-size:13px;line-height:1.5}
+    .core-set-subhead{margin:0 2px -12px;font-weight:700;font-size:13px;color:var(--set-sub)}
+    .core-set-group{background:var(--set-bg);border-radius:14px;overflow:hidden}
+    .core-set-item+.core-set-item{border-top:1px solid var(--set-line)}
+    .core-set-row{display:flex;align-items:center;gap:12px;padding:12px 14px;min-height:28px;box-sizing:border-box}
+    .core-set-click{cursor:pointer;position:relative;touch-action:manipulation;-webkit-tap-highlight-color:transparent;transition:background .12s}
+    .core-set-click:hover{background:rgba(255,255,255,.035)}
+    .core-set-ico{flex:0 0 auto;width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:16px;line-height:1;background:rgba(110,140,255,.14)}
+    .core-set-main{flex:1 1 auto;min-width:0}
+    .core-set-lab{font-weight:700;font-size:14px;color:var(--set-text)}
+    .core-set-help,.core-set-scope{margin-top:2px;max-width:62ch;font-size:12px;line-height:1.5;color:var(--set-sub);overflow-wrap:anywhere}
+    .core-set-scope{color:var(--set-faint)}
+    .core-set-ctl{flex:0 0 auto}
+    .core-set .core-input{width:150px;max-width:100%}
+    .core-set .core-input:focus-visible,.core-set-link:focus-visible{outline:2px solid var(--set-ring);outline-offset:2px}
+    .core-sw-in{position:absolute;opacity:0;width:1px;height:1px;margin:0;pointer-events:none}
+    .core-sw{position:relative;flex:0 0 auto;width:40px;height:24px;border-radius:999px;background:var(--set-off);transition:background .15s}
+    .core-sw::after{content:'';position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35);transition:transform .15s}
+    .core-sw-in:checked+.core-sw{background:var(--set-on)}
+    .core-sw-in:checked+.core-sw::after{transform:translateX(16px)}
+    .core-sw-in:focus-visible+.core-sw{box-shadow:0 0 0 2px #151d31,0 0 0 4px var(--set-ring)}
+    .core-set-item.off>.core-set-click .core-set-ico{background:rgba(255,255,255,.06);filter:grayscale(1)}
+    .core-set-item.off>.core-set-click .core-set-lab{color:var(--set-sub)}
+    .core-set-sub{padding:0 14px 6px 58px}
+    .core-set-sub .core-set-row{padding:9px 0}
+    .core-set-sub .core-set-item+.core-set-item{border-top:1px solid var(--set-line)}
+    .core-set-item.off>.core-set-sub{display:none}
+    .core-set-link{background:none;border:none;margin:0;padding:6px 0;color:#8fb0ff;cursor:pointer;font:600 12px Arial,sans-serif;touch-action:manipulation}
+    .core-set-link:hover{color:#fff;text-decoration:underline}
+    .core-set-olist{padding:0 14px 12px}
+    .core-set-sub .core-set-olist{padding:0 0 10px}
+    .core-set-olist[hidden]{display:none}
+    .core-set-ohead{display:flex;justify-content:flex-end;margin:0 0 4px}
+    .core-set-orow{display:flex;align-items:center;gap:4px;border-radius:10px;padding-right:10px}
+    .core-set-orow+.core-set-orow{margin-top:2px}
+    .core-set-orow:hover{background:rgba(255,255,255,.035)}
+    .core-set-orow-l{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:10px;padding:6px 0;cursor:pointer;position:relative;touch-action:manipulation}
+    .core-set-orow-ico{width:22px;text-align:center;flex:0 0 auto}
+    .core-set-orow-t{flex:1 1 auto;min-width:0;font-weight:600}
+    .core-set-orow.off .core-set-orow-t{color:var(--set-sub);font-weight:400}
+    .core-set-orow.off .core-set-orow-ico{filter:grayscale(1);opacity:.7}
+    .core-set-orow.core-placeholder{opacity:.35;outline:1px dashed rgba(110,168,255,.6)}
+    .core-ghost.core-set-orow{background:#1f2a46;box-shadow:0 10px 24px rgba(0,0,0,.4)}
+    .core-set-pg{padding:4px 14px 16px}
+    .core-set-pg-tools{display:flex;gap:8px;margin:0 0 24px}
+    .core-set-pgbtn{flex:1 1 0;margin:0;min-height:40px;border:1px solid var(--set-line);border-radius:10px;background:rgba(255,255,255,.05);color:var(--set-text);font:600 13px Arial,sans-serif;cursor:pointer;touch-action:manipulation;transition:background .12s,opacity .12s}
+    .core-set-pgbtn:hover:not(:disabled){background:rgba(255,255,255,.1)}
+    .core-set-pgbtn:disabled{opacity:.4;cursor:default}
+    .core-set-pgbtn:focus-visible{outline:2px solid var(--set-ring);outline-offset:2px}
+    .core-set-pgrp+.core-set-pgrp{margin-top:24px}
+    .core-set-pgrp-h{display:flex;align-items:center;gap:8px;min-height:32px;margin:0 0 4px;font-size:13px;font-weight:700;color:var(--set-sub)}
+    .core-set-pgrp-n{font-size:12px;font-weight:400;color:var(--set-faint)}
+    .core-set-pgrp-h .core-set-link{margin-left:auto;padding:8px 0}
+    .core-set-plist{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px}
+    .core-set-prow{position:relative;display:flex;align-items:center;gap:12px;min-height:44px;margin:0;padding:0;border-bottom:1px solid var(--set-line);cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+    .core-set-prow-t{flex:1 1 auto;min-width:0;font-size:14px;color:var(--set-text);overflow-wrap:anywhere}
+    .core-set-prow.off .core-set-prow-t{color:var(--set-sub)}
+    .core-modal-card:has(.core-set) .core-footer{position:sticky;bottom:-22px;z-index:2;margin:20px -22px -22px;padding:14px 22px;background:rgba(15,22,37,.98);border-top:1px solid var(--set-line,rgba(255,255,255,.07))}
+    .core-btn.core-set-reset{background:none;box-shadow:none;color:var(--set-sub,#a9b6dc);padding:9px 4px;font-weight:600}
+    .core-btn.core-set-reset:hover{color:#fff;text-decoration:underline;filter:none}
+    .core-btn.core-set-reset.armed{color:#ff9aa7}
+    @media (max-width:480px){
+      .core-set{gap:20px}
+      .core-set-row.has-ctl{flex-wrap:wrap}
+      .core-set-row.has-ctl .core-set-main{flex-basis:100%}
+      .core-set-row.has-ctl .core-set-ctl{flex:1 1 100%}
+      .core-set .core-input{width:100%;font-size:16px}
+      .core-set-sub{padding-left:14px}
+      .core-set-plist{grid-template-columns:minmax(0,1fr)}
+      .core-set-link{padding:10px 0}
+      .core-set-row.has-link{flex-wrap:nowrap}
+      .core-set-row.has-link .core-set-main{flex:1 1 auto;flex-basis:auto}
+      .core-set-row.has-link .core-set-ctl{flex:0 0 auto}
+      .core-modal:has(.core-set){padding:8px}
+      .core-modal-card:has(.core-set){padding:16px;border-radius:18px}
+      .core-modal-card:has(.core-set) .core-footer{bottom:-16px;margin:16px -16px -16px;padding:12px 16px}
+    }
+    @media (prefers-reduced-motion:reduce){.core-sw,.core-sw::after,.core-set-pgbtn,.core-set-click{transition:none}}
   `);
 
-  function optionField(id, f, redraw) {
+  const setItem = (...kids) => h('div', { class: 'core-set-item' }, kids);
+  // One row: [icon] title / help / scope ...... control.  input = a hidden checkbox (the whole row is its label, so there is no dead zone).
+  function setRow(o) {
+    const main = h('div', { class: 'core-set-main' },
+      h('div', { class: 'core-set-lab' }, o.title),
+      o.help ? h('div', { class: 'core-set-help' }, o.help) : null,
+      o.scope ? h('div', { class: 'core-set-scope' }, o.scope) : null);
+    const kids = [o.icon ? h('div', { class: 'core-set-ico', 'aria-hidden': 'true' }, o.icon) : null, main];
+    if (o.input) kids.push(o.input, h('span', { class: 'core-sw', 'aria-hidden': 'true' }));
+    if (o.control) kids.push(h('div', { class: 'core-set-ctl' }, o.control));
+    return h(o.input || o.label ? 'label' : 'div', { class: 'core-set-row' + (o.input ? ' core-set-click' : '') + (o.control ? ' has-ctl' : '') + (o.link ? ' has-link' : '') }, kids);
+  }
+  const switchBox = (on) => { const cb = h('input', { type: 'checkbox', class: 'core-sw-in', role: 'switch' }); cb.checked = !!on; return cb; };
+
+  function optionField(id, f) {
     const key = f.key, label = f.label || key;
-    const text = (extra) => h('div', { class: 'core-opt-main' }, h('div', { class: 'core-opt-lab' }, label), f.help ? h('div', { class: 'core-dim' }, f.help) : null, extra);
-    if (f.type === 'heading') return h('div', { class: 'core-opt-h', style: { marginTop: '6px' } }, label);
+    if (f.type === 'heading') return h('div', { class: 'core-set-subhead' }, label);
     if (f.type === 'button') {
-      return h('div', { class: 'core-opt-row' }, text(),
-        ui.btn(f.label || 'Run', 'soft', () => {
-          const live = ((defs.get(id) || {}).fields || []).find((x) => x.key === key);
-          if (live && typeof live.onClick === 'function') live.onClick(); else ui.toast('Open the page this addon runs on to use this', false);
-        }));
+      return setItem(setRow({ title: label, help: f.help, control: ui.btn(f.label || 'Run', 'soft', () => {
+        const live = ((defs.get(id) || {}).fields || []).find((x) => x.key === key);
+        if (live && typeof live.onClick === 'function') live.onClick(); else ui.toast('Open the page this addon runs on to use this', false);
+      }) }));
     }
     const cur = settingsGet(id, key);
     if (f.type === 'bool') {
-      const cb = h('input', { type: 'checkbox' }); cb.checked = !!cur;
+      const cb = switchBox(cur);
       cb.addEventListener('change', () => settingsSet(id, key, cb.checked));
-      return h('label', { class: 'core-opt-row', style: { cursor: 'pointer' } }, cb, text());
+      return setItem(setRow({ title: label, help: f.help, input: cb }));
     }
     if (f.type === 'number') {
-      const inp = h('input', { class: 'core-input', type: 'number', step: f.step || 1 });
-      if (typeof f.min === 'number') inp.min = f.min; if (typeof f.max === 'number') inp.max = f.max;
+      const inp = h('input', { class: 'core-input', type: 'number', step: f.step || 1, inputmode: 'decimal', autocomplete: 'off' });
+      if (typeof f.min === 'number') inp.min = f.min;
+      if (typeof f.max === 'number') inp.max = f.max;
       inp.value = cur;
       inp.addEventListener('change', () => {
         let n = parseFloat(inp.value);
         if (!isFinite(n)) n = fieldDefault(f);
-        if (typeof f.min === 'number') n = Math.max(f.min, n); if (typeof f.max === 'number') n = Math.min(f.max, n);
+        if (typeof f.min === 'number') n = Math.max(f.min, n);
+        if (typeof f.max === 'number') n = Math.min(f.max, n);
         inp.value = n; settingsSet(id, key, n);
       });
-      return h('div', { class: 'core-opt-row' }, text(), inp);
+      return setItem(setRow({ title: label, help: f.help, control: inp, label: true }));
     }
     if (f.type === 'select') {
       const sel = h('select', { class: 'core-input' }, (f.options || []).map((o) => h('option', { value: String(optVal(o)) }, Array.isArray(o) ? o[1] : String(o))));
       sel.value = String(cur);
       sel.addEventListener('change', () => { const o = (f.options || []).find((x) => String(optVal(x)) === sel.value); settingsSet(id, key, o === undefined ? sel.value : optVal(o)); });
-      return h('div', { class: 'core-opt-row' }, text(), sel);
+      return setItem(setRow({ title: label, help: f.help, control: sel, label: true }));
     }
     if (f.type === 'orderlist') {
-      const box = h('div', { class: 'core-opt-list' });
-      const count = h('span', { class: 'core-order-count' });
-      const fold = h('details', { class: 'core-opt-det core-order-det' }, h('summary', {}, count, h('span', { class: 'core-dim' }, ' · show menu items')) , box);
+      const box = h('div', { class: 'core-set-olist-box' });
+      const count = h('span');
+      const wrap = h('div', { class: 'core-set-olist' });
+      wrap.hidden = true;
+      const toggle = h('button', { class: 'core-set-link', type: 'button', 'aria-expanded': 'false' }, 'Edit order');
+      toggle.addEventListener('click', () => { wrap.hidden = !wrap.hidden; toggle.textContent = wrap.hidden ? 'Edit order' : 'Hide list'; toggle.setAttribute('aria-expanded', String(!wrap.hidden)); });
       const commit = (items) => { settingsSet(id, key, { order: items.map((i) => i.id), hidden: items.filter((i) => i.hidden).map((i) => i.id) }); draw(); };
       const draw = () => {
         const items = settingsList(id, key);
         count.textContent = items.filter((it) => !it.hidden).length + ' of ' + items.length + ' shown';
         box.replaceChildren(...items.map((it, i) => {
-          const cb = h('input', { type: 'checkbox', title: 'Show' }); cb.checked = !it.hidden;
+          const cb = switchBox(!it.hidden);
           cb.addEventListener('change', () => { items[i].hidden = !cb.checked; commit(items); });
           const grip = h('div', { class: 'core-grip', tabindex: '0', role: 'button', title: 'Drag to rearrange', 'aria-label': 'Rearrange ' + (it.label || it.id) + ': drag, or press Up / Down' }, h('i'), h('i'));
-          const row = h('div', { class: 'core-opt-row' + (it.hidden ? ' off' : ''), 'data-item': it.id }, cb, h('div', { class: 'core-opt-ico' }, it.icon || ''), h('div', { class: 'core-opt-main core-opt-lab' }, it.label || it.id), grip);
+          const row = h('div', { class: 'core-set-orow' + (it.hidden ? ' off' : ''), 'data-item': it.id }, grip,
+            h('label', { class: 'core-set-orow-l' }, h('span', { class: 'core-set-orow-ico', 'aria-hidden': 'true' }, it.icon || ''), h('span', { class: 'core-set-orow-t' }, it.label || it.id), cb, h('span', { class: 'core-sw', 'aria-hidden': 'true' })));
           grip.addEventListener('pointerdown', (ev) => {
             if (ev.pointerType === 'mouse' && ev.button !== 0) return;
             ev.preventDefault();
-            startRowDrag(ev, row, box, { sel: '.core-opt-row', idAttr: 'data-item', onCommit: (ids) => { const by = new Map(items.map((x) => [x.id, x])); commit(ids.map((x) => by.get(x)).filter(Boolean)); } });
+            startRowDrag(ev, row, box, { sel: '.core-set-orow', idAttr: 'data-item', onCommit: (ids) => { const by = new Map(items.map((x) => [x.id, x])); commit(ids.map((x) => by.get(x)).filter(Boolean)); } });
           });
           grip.addEventListener('keydown', (ev) => {
             const d = ev.key === 'ArrowUp' ? -1 : ev.key === 'ArrowDown' ? 1 : 0;
@@ -3699,15 +3758,15 @@
         }));
       };
       draw();
-      return h('div', { class: 'core-opt-sec' },
-        h('div', { class: 'core-opt-h' }, label, h('div', { class: 'core-spacer' }), h('button', { class: 'core-opt-link', type: 'button', onclick: () => { settingsReset(id, key); draw(); } }, 'Reset to default order')),
-        f.help ? h('div', { class: 'core-dim', style: { marginBottom: '8px' } }, f.help) : null, fold);
+      wrap.append(h('div', { class: 'core-set-ohead' }, h('button', { class: 'core-set-link', type: 'button', onclick: () => { settingsReset(id, key); draw(); } }, 'Reset to default order')), box);
+      return setItem(setRow({ title: label, help: f.help, scope: count, control: toggle, link: true }), wrap);
     }
-    const inp = h('input', { class: 'core-input', type: 'text', placeholder: f.placeholder || '' }); inp.value = cur == null ? '' : cur;
+    const inp = h('input', { class: 'core-input', type: 'text', placeholder: f.placeholder || '', autocomplete: 'off' }); inp.value = cur == null ? '' : cur;
     inp.addEventListener('change', () => settingsSet(id, key, inp.value));
-    return h('div', { class: 'core-opt-row' }, text(), inp);
+    return setItem(setRow({ title: label, help: f.help, control: inp, label: true }));
   }
-  // Which pages an addon without modules runs on: one line saying so, and the pages (grouped, as chips) behind "Choose pages".
+
+  // Which pages an addon without modules runs on: one line that says so, and the pages (grouped, one switch row each) behind "Choose pages".
   const PAGE_GROUPS = [
     ['Home & waves', ['/game_dash.php', '/battle.php', '/active_wave.php', '/gates.php', '/stats.php', '/weekly.php', '/event_page.php', '/game_mail.php']],
     ['Character', ['/inventory.php', '/pets.php', '/power_crystals.php', '/collections.php', '/achievements.php', '/classes.php', '/secondary_classes.php', '/advanced_classes.php', '/shadow_army.php', '/shadow_army_live_battle.php', '/player.php']],
@@ -3717,68 +3776,87 @@
   ];
   function pagePicker(id) {
     if (!pageList(id).length) return null;
-    const summary = h('div', { class: 'core-dim core-pg-sum' });
-    const meter = h('div', { class: 'core-pg-meter', role: 'presentation' }, h('i'));
-    const grid = h('div', { class: 'core-pg-groups' });
-    const setEvery = (on) => { pageList(id).forEach((p) => pageSet(id, p.path, on)); draw(); };
-    const sec = h('div', { class: 'core-opt-sec' },
-      h('div', { class: 'core-opt-h' }, 'Where it runs', h('div', { class: 'core-spacer' }),
-        h('button', { class: 'core-opt-link', type: 'button', onclick: () => setEvery(true) }, 'All on'),
-        h('button', { class: 'core-opt-link', type: 'button', onclick: () => setEvery(false) }, 'All off')),
-      summary, meter, grid);
-    const draw = () => {
-      const list = pageList(id), by = new Map(list.map((p) => [normPath(p.path), p]));
-      const onN = list.filter((p) => p.on).length;
-      summary.textContent = onN + ' of ' + list.length + ' pages enabled. Changes apply from the next page load.';
-      meter.firstChild.style.width = (list.length ? Math.round((onN / list.length) * 100) : 0) + '%';
-      const groups = PAGE_GROUPS.map(([title, paths]) => [title, paths.map((x) => by.get(normPath(x))).filter(Boolean)]);
+    const title = h('div', { class: 'core-set-lab' });
+    const help = h('div', { class: 'core-set-help' }, 'Changes apply from the next page load.');
+    const toggle = h('button', { class: 'core-set-link', type: 'button', 'aria-expanded': 'false' }, 'Choose pages');
+    const panel = h('div', { class: 'core-set-pg' });
+    panel.hidden = true;
+    toggle.addEventListener('click', () => { panel.hidden = !panel.hidden; toggle.textContent = panel.hidden ? 'Choose pages' : 'Hide pages'; toggle.setAttribute('aria-expanded', String(!panel.hidden)); });
+    const setMany = (paths, on) => { paths.forEach((x) => pageSet(id, x, on)); draw(); };
+    // Two labelled buttons: the one that would change nothing is dimmed, so there is never an "All" that really means "None".
+    const allOn = h('button', { class: 'core-set-pgbtn', type: 'button' }, 'All on'), allOff = h('button', { class: 'core-set-pgbtn', type: 'button' }, 'All off');
+    const groupsEl = h('div');
+    panel.append(h('div', { class: 'core-set-pg-tools' }, allOn, allOff), groupsEl);
+    const rows = new Map(), heads = [];   // built once and then only updated, so keyboard focus stays on the switch you just used
+    let built = false;
+    function build(list) {
+      const by = new Map(list.map((p) => [normPath(p.path), p]));
+      const groups = PAGE_GROUPS.map(([t, paths]) => [t, paths.map((x) => by.get(normPath(x))).filter(Boolean)]);
       const seen = new Set(groups.flatMap(([, ps]) => ps.map((p) => normPath(p.path))));
       const rest = list.filter((p) => !seen.has(normPath(p.path)));
       if (rest.length) groups.push(['Other', rest]);
-      grid.replaceChildren(...groups.filter(([, ps]) => ps.length).map(([title, ps]) => {
-        const enabled = ps.filter((p) => p.on).length;
-        // Same card as the Modules list: one switch for the whole group, the pages themselves as toggle chips underneath.
-        const cb = h('input', { type: 'checkbox', title: 'Turn this whole group on or off' });
-        cb.checked = enabled === ps.length; cb.indeterminate = enabled > 0 && enabled < ps.length;
-        cb.addEventListener('change', () => { ps.forEach((p) => pageSet(id, p.path, cb.checked)); draw(); });
-        return h('div', { class: 'core-mod core-pg-group' + (enabled ? '' : ' off') },
-          h('label', { class: 'core-mod-head' }, cb,
-            h('div', { class: 'core-opt-main' }, h('div', { class: 'core-mod-title' }, title)),
-            h('span', { class: 'core-pill' + (enabled === ps.length ? ' core-pill-ok' : '') }, enabled + '/' + ps.length)),
-          h('div', { class: 'core-chips core-pg-chips' }, ps.map((p) => h('button', { class: 'core-chip' + (p.on ? ' on' : ''), type: 'button', 'aria-pressed': String(p.on), title: p.path, onclick: () => { pageSet(id, p.path, !p.on); draw(); } }, p.label))));
-      }));
-    };
+      groups.filter(([, ps]) => ps.length).forEach(([t, ps]) => {
+        const paths = ps.map((p) => p.path), n = h('span', { class: 'core-set-pgrp-n' }), act = h('button', { class: 'core-set-link', type: 'button' });
+        act.addEventListener('click', () => setMany(paths, !paths.every((x) => rows.get(normPath(x)).cb.checked)));
+        heads.push({ paths, n, act });
+        const items = ps.map((p) => {
+          const cb = switchBox(p.on), row = h('label', { class: 'core-set-prow core-set-click', title: p.path }, h('span', { class: 'core-set-prow-t' }, p.label), cb, h('span', { class: 'core-sw', 'aria-hidden': 'true' }));
+          cb.addEventListener('change', () => { pageSet(id, p.path, cb.checked); draw(); });
+          rows.set(normPath(p.path), { cb, row });
+          return row;
+        });
+        groupsEl.append(h('div', { class: 'core-set-pgrp' }, h('div', { class: 'core-set-pgrp-h' }, h('span', {}, t), n, act), h('div', { class: 'core-set-plist' }, items)));
+      });
+      built = true;
+    }
+    function draw() {
+      const list = pageList(id);
+      if (!built) build(list);
+      list.forEach((p) => { const r = rows.get(normPath(p.path)); if (r) { r.cb.checked = !!p.on; r.row.classList.toggle('off', !p.on); } });
+      const onN = list.filter((p) => p.on).length;
+      title.textContent = onN === list.length ? 'Runs on all ' + list.length + ' pages' : onN === 0 ? 'Does not run on any page' : 'Runs on ' + onN + ' of ' + list.length + ' pages';
+      allOn.disabled = onN === list.length; allOff.disabled = onN === 0;
+      heads.forEach((g) => {
+        const on = g.paths.filter((x) => rows.get(normPath(x)).cb.checked).length, all = on === g.paths.length;
+        g.n.textContent = on + ' of ' + g.paths.length + ' on';
+        g.act.textContent = all ? 'Turn all off' : 'Turn all on';
+      });
+    }
+    allOn.addEventListener('click', () => setMany(pageList(id).map((p) => p.path), true));
+    allOff.addEventListener('click', () => setMany(pageList(id).map((p) => p.path), false));
     draw();
-    return sec;
+    return setItem(h('div', { class: 'core-set-row has-ctl has-link' }, h('div', { class: 'core-set-main' }, title, help), h('div', { class: 'core-set-ctl' }, toggle)), panel);
   }
   function renderOptions(id, el) {
     const sc = schemaOf(id), fields = (sc && sc.fields) || [], mods = (sc && sc.modules) || [];
     const kids = [];
     const shown = (f) => !f.hidden && f.type !== 'json';
     const loose = fields.filter((f) => shown(f) && (!f.module || !mods.some((m) => m.id === f.module)));
-    if (loose.length) kids.push(h('div', { class: 'core-opt-sec' }, loose.map((f) => optionField(id, f))));
-    else if (!fields.some(shown) && !mods.length && !defs.has(id)) kids.push(h('div', { class: 'core-dim', style: { marginBottom: '16px' } }, 'This addon has not run in this browser yet. Its own options appear here after it has run once.'));
+    // loose options: one surface, split wherever the addon puts a heading
+    let run = [];
+    const flush = () => { if (run.length) kids.push(h('div', { class: 'core-set-group' }, run)); run = []; };
+    loose.forEach((f) => { if (f.type === 'heading') { flush(); kids.push(optionField(id, f)); } else run.push(optionField(id, f)); });
+    flush();
+    if (!loose.length && !fields.some(shown) && !mods.length && !defs.has(id)) kids.push(h('p', { class: 'core-set-intro' }, 'This addon has not run in this browser yet. Its own options appear here after it has run once.'));
     if (mods.length) {
-      const labelOf = (m) => [].concat(m.pages == null || m.pages === '*' ? ['*'] : m.pages).map((x) => (x === '*' ? 'every page' : (PAGE_LABEL.get(x) || x))).join(', ');
-      kids.push(h('div', { class: 'core-opt-sec' },
-        h('div', { class: 'core-opt-h' }, 'Modules'),
-        h('div', { class: 'core-dim', style: { marginBottom: '8px' } }, 'Switch a part of this addon off and it does not load. Applies from the next page load.'),
-        mods.map((m) => {
-          const cb = h('input', { type: 'checkbox' }); cb.checked = moduleOn(id, m.id);
-          const card = h('div', { class: 'core-mod' + (cb.checked ? '' : ' off') });
-          cb.addEventListener('change', () => { settingsSet(id, 'module:' + m.id, cb.checked); card.classList.toggle('off', !cb.checked); });
-          const own = fields.filter((f) => shown(f) && f.module === m.id);
-          card.append(h('label', { class: 'core-mod-head' }, cb, h('div', { class: 'core-opt-ico' }, m.icon || ''),
-            h('div', { class: 'core-opt-main' }, h('div', { class: 'core-mod-title' }, m.label || m.id), m.help ? h('div', { class: 'core-dim' }, m.help) : null, h('div', { class: 'core-mod-pages' }, 'Runs on: ' + labelOf(m)))));
-          if (own.length) card.append(h('div', { class: 'core-mod-body' }, own.map((f) => optionField(id, f))));
-          return card;
-        })));
+      const scopeOf = (m) => (m.pages == null || m.pages === '*' || [].concat(m.pages).includes('*')) ? '' : 'Only on ' + [].concat(m.pages).map((x) => PAGE_LABEL.get(x) || x).join(', ');
+      kids.push(h('p', { class: 'core-set-intro' }, 'Switch a part off and it does not load. Changes apply from the next page load.'));
+      kids.push(h('div', { class: 'core-set-group' }, mods.map((m) => {
+        const cb = switchBox(moduleOn(id, m.id));
+        const card = setItem();
+        card.classList.toggle('off', !cb.checked);
+        cb.addEventListener('change', () => { settingsSet(id, 'module:' + m.id, cb.checked); card.classList.toggle('off', !cb.checked); });
+        card.append(setRow({ icon: m.icon, title: m.label || m.id, help: m.help, scope: scopeOf(m), input: cb }));
+        const own = fields.filter((f) => shown(f) && f.module === m.id);
+        if (own.length) card.append(h('div', { class: 'core-set-sub' }, own.map((f) => optionField(id, f))));
+        return card;
+      })));
     } else {
       const sec = pagePicker(id);
-      if (sec) kids.push(sec);
+      if (sec) kids.push(h('div', { class: 'core-set-group' }, sec));
     }
-    if (!kids.length) kids.push(h('div', { class: 'core-dim', style: { marginBottom: '16px' } }, 'Nothing to configure for this addon.'));
-    el.replaceChildren(...kids);
+    if (!kids.length) kids.push(h('p', { class: 'core-set-intro' }, 'Nothing to configure for this addon.'));
+    el.replaceChildren(h('div', { class: 'core-set' }, kids));
   }
   let optModal = null;
   function openOptions(id) {
@@ -3788,11 +3866,19 @@
     optModal = optModal || ui.modal({ id: 'core-options', width: 680 });
     optModal.setTitle(((sc && sc.icon) || (e && e.icon) || '⚙️') + ' ' + ((sc && sc.title) || (e && e.name) || id));
     const body = h('div'); optModal.setBody(body); renderOptions(id, body);
+    // Reset is a quiet text button with a second click to confirm; Done is the one primary action.
+    let armed = 0;
+    const disarm = (b) => { armed = 0; if (b) { b.textContent = 'Reset options'; b.classList.remove('armed'); } };
     optModal.setActions([
-      { label: 'Reset options', kind: 'soft', onClick: () => { settingsReset(id); renderOptions(id, body); } },
+      { label: 'Reset options', kind: 'soft', onClick: () => {
+        const b = optModal.foot.querySelector('.core-set-reset');
+        if (!armed) { armed = setTimeout(() => disarm(b), 4000); if (b) { b.textContent = 'Click again to reset'; b.classList.add('armed'); } return; }
+        clearTimeout(armed); disarm(b); settingsReset(id, undefined, true); renderOptions(id, body); ui.toast('Options reset', true);
+      } },
       { spacer: true },
       { label: 'Done', kind: 'success', close: true },
     ]);
+    const rb = optModal.foot.querySelector('.core-btn-soft'); if (rb) { rb.classList.add('core-set-reset'); rb.classList.remove('core-btn-soft'); }
     optModal.open();
   }
 
@@ -3801,7 +3887,7 @@
 
   /* ------------------------------------------------------------ export --- */
   const Core = {
-    __isCore: true, apiLevel: API, version: '3.21.1', debug: false, tabId: TAB,
+    __isCore: true, apiLevel: API, version: '3.22.1', debug: false, tabId: TAB,
     esc, sleep, debounce, fmt, int, compact, parseNum, parseJson,
     on, off, once, emit,
     state, store, storage, player,
