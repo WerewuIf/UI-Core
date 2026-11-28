@@ -12,6 +12,10 @@
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
  *
+ *   v2.2.5  Quick attack: dead kinds are listed in every mode (greyed, "dead", box disabled), not only Per mob; a row that is not ticked says "Not selected" in its
+ *           target column (its cap stays readable) and the column updates the moment a tick changes; a dead row shows the EXP cap / Loot cap of its kind (copied from a
+ *           living monster of that kind, or one page read for a kind that is all dead) instead of a dash.
+ *
  *   v2.2.4  Quick attack rows: the site's own pills (joined / not joined, dead, not looted / no loot) are laid out on the name line to the right of the name, with dead
  *           shown once and the loot pill after it; a dead kind's cap box in Per mob stays fully visible and editable (only its name and count are dimmed);
  *           lighter rendering (no transitioned box-shadow, no transforms for centring, off-screen rows skipped with content-visibility).
@@ -27,7 +31,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.4", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.5", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -1261,7 +1265,7 @@ const VS = (() => {
     attackBtn.disabled = run.on || n === 0;
     stopBtn.disabled = !run.on;
     cards().forEach((c) => { const cb = c.querySelector('.uic-da-pick input'); c.classList.toggle('uic-da-sel', !!(cb && cb.checked && !cb.disabled)); });
-    refreshMobGroupCounts(); saveSelection();
+    refreshMobGroupCounts(); saveSelection(); schedulePlans();
   }
 
   /* ------------------------------------------------------------- row plan
@@ -1275,7 +1279,9 @@ const VS = (() => {
     if (mode === 'hits') { const n = Math.max(1, Math.floor(Number(S.get('hits')) || 1)); return { label: 'Hits', val: String(n), cap: null, hit: true }; }
     if (mode === 'fixed') { const v = num(S.get('cap')); return v ? { label: 'Your cap', val: compact(v), cap: v, dealt: (infoCache.get(mid) || {}).damage || 0 } : { label: 'Your cap', val: 'Not set', cap: null, none: true }; }
     if (mode === 'monster') { const v = num(mobCaps()[norm(name)]); return v ? { label: 'Your cap', val: compact(v), cap: v, dealt: (infoCache.get(mid) || {}).damage || 0 } : { label: 'Your cap', val: 'Skip', cap: null, none: true }; }
-    const info = infoCache.get(mid), label = mode === 'exp' ? 'EXP cap' : 'Loot cap';
+    const label = mode === 'exp' ? 'EXP cap' : 'Loot cap';
+    let info = infoCache.get(mid);
+    if (!info && isDead(c)) { const sib = cards().find((x) => infoCache.get(midOf(x)) && norm(nameOf(x)) === norm(name)); if (sib) info = Object.assign({}, infoCache.get(midOf(sib)), { damage: 0 }); }      // same kind, same caps
     if (info === undefined) return { label, val: '…', cap: null, wait: true };
     if (!info) return { label, val: 'Unreadable', cap: null, none: true, warn: true };
     const v = mode === 'exp' ? info.expCap : info.lootCap;
@@ -1315,8 +1321,8 @@ const VS = (() => {
     let box = c._uicPlan;
     paintState(c);
     const dead = isDead(c);
-    let cf = capFor(c); if (dead && cf.wait) cf = { label: cf.label, val: '–', cap: null };        // a dead monster's battle page is not read
-    const pl = dead ? { text: 'Skipped', tone: '' } : planFor(c, cf), hp = hpOf(c);
+    let cf = capFor(c); if (dead && (cf.wait || cf.warn)) cf = { label: cf.label, val: cf.wait ? '…' : '–', cap: null };        // a dead row shows its kind's cap once one page of that kind is read
+    const pl = dead ? { text: 'Skipped', tone: '' } : !isTicked(c) ? { text: 'Not selected', tone: 'off' } : planFor(c, cf), hp = hpOf(c);
     if (!box || !box.isConnected) {
       box = c._uicPlan = el('div', { class: 'uic-da-plan' }, el('span', { class: 'uic-da-pl' }), el('b', { class: 'uic-da-pv' }), el('em', { class: 'uic-da-pn' }));
       c.append(box);        // absolutely placed on the row's right edge (see the CSS), so it does not depend on how the site nests the row
@@ -1347,12 +1353,21 @@ const VS = (() => {
         infoCache.set(mid, (await lookup(mid)) || false);
         schedulePlans(); await sleep(150);
       }
+      // Dead rows show their cap too: one page per kind that has no living monster to copy it from (a kind with a living one already has it).
+      const tried = new Set();
+      for (const c of cards()) {
+        if (!capLookupMode() || run.on) break;
+        const mid = midOf(c), k = norm(nameOf(c)); if (!mid || !isDead(c) || tried.has(k) || infoCache.has(mid)) continue;
+        tried.add(k); if (cards().some((x) => norm(nameOf(x)) === k && infoCache.get(midOf(x)))) continue;
+        infoCache.set(mid, (await lookup(mid)) || false);
+        schedulePlans(); await sleep(150);
+      }
     } finally { infoBusy = false; }
   }
 
   // The kinds grid: one cell per kind of monster that is still alive. Its box ticks / unticks every monster of that kind (a dash = some of them).
-  // In Per mob mode the same cell also holds that kind's damage cap, and a kind that is all dead stays (greyed, "dead") so its cap can still be set
-  // for the next dungeon: caps are saved by monster name.
+  // In Per mob mode the same cell also holds that kind's damage cap. A kind that is all dead stays in every mode (greyed, "dead"): in Per mob its cap can still be
+  // set for the next dungeon (caps are saved by monster name), in the other modes it shows the same dead kinds as the rows below.
   const kindEls = new Map();
   let noneEl = null;
   const aliveOf = (key) => cards().filter((c) => norm(nameOf(c)) === key && !isDead(c));
@@ -1363,9 +1378,9 @@ const VS = (() => {
       const gone = a.length === 0;
       count.textContent = gone ? 'dead' : n + '/' + a.length;
       box.disabled = gone; box.checked = n > 0 && n === a.length; box.indeterminate = n > 0 && n < a.length;
-      chip.classList.toggle('on', n > 0); chip.classList.toggle('gone', gone); chip.hidden = gone && modeOf() !== 'monster';
+      chip.classList.toggle('on', n > 0); chip.classList.toggle('gone', gone); chip.hidden = false;
     });
-    if (noneEl) noneEl.hidden = [...kindEls.values()].some((k) => !k.chip.hidden);
+    if (noneEl) noneEl.hidden = [...kindEls.values()].some((k) => !k.chip.classList.contains('gone'));
   }
   function drawKinds() {
     if (!kindsEl) return;
@@ -1578,6 +1593,8 @@ const VS = (() => {
       .uic-da-pl,.uic-da-pn{font-size:11px;font-style:normal;color:${T.t3};overflow-wrap:anywhere}
       .uic-da-pv{font-size:13px;font-weight:700;color:${T.t1};overflow-wrap:anywhere}
       .uic-da-pn.over{color:${T.link}}
+      .uic-da-pn.off{opacity:.75}
+      .mon.uic-da-card:not(.uic-da-sel):not(.uic-da-dead) .uic-da-pv{opacity:.55}
       .uic-da-pn.warn{color:${T.amber}}
       .uic-da-dead .uic-da-pv{color:${T.t3}}
       /* Fight link hidden (the row opens the monster); the ATK / DEF / EXP row shares the line with the HP text */
