@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.22',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.23',
   // Offered to other addons through Core capabilities (guides/CAPABILITIES.md):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -5721,7 +5721,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   const cubeView = () => { const c = cubeSt(); return c && c.view ? c.view : null; };
   const SA_CLS = { fought: 'f', missed: 'm', live: 'n', overdue: 'o', upcoming: '', unknown: '' };
   const SA_WORD = { fought: 'fought', missed: 'ended without you', live: 'live now', overdue: 'past its slot, still open', upcoming: 'to come', unknown: 'not read' };
-  const saSlot = (m) => fmtClock(m.hour * 60 + m.minute);
+  const saSlot = (m) => m.offsetMin ? '+' + m.offsetMin + ' min' : fmtClock(m.hour * 60 + m.minute);   // Cube Suite 3.9+: minutes after the Cube opened; older: the clock time
   const saTally = (v) => { let fought = 0, total = 0, missed = 0; v.sa.forEach((n) => n.matches.forEach((m) => { total++; if (m.state === 'fought') fought++; if (m.state === 'missed') missed++; })); return { fought, total, missed }; };
   const saNext = (v) => { for (const n of v.sa) { const m = n.matches.find((x) => x.state === 'live' || x.state === 'overdue' || x.state === 'upcoming'); if (m) return { node: n.node, m }; } return null; };
   const cubeStatusBits = (c, full) => {
@@ -5753,15 +5753,15 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   function openFfa(anchor, pin) {
     if (ffaPop) { if (pin) ffaPin = true; return; }
     const v = cubeView(); if (!v) return;
-    const slots = v.sa.flatMap((n) => n.matches.map((m) => ({ n: n.node, m }))).sort((a, b) => (a.m.hour * 60 + a.m.minute) - (b.m.hour * 60 + b.m.minute)), RH = 26;
+    const slots = v.sa.flatMap((n) => n.matches.map((m) => ({ n: n.node, m }))).sort((a, b) => (a.m.offsetMin != null && b.m.offsetMin != null ? a.m.offsetMin - b.m.offsetMin : (a.m.hour * 60 + a.m.minute) - (b.m.hour * 60 + b.m.minute))), RH = 26;
     const word = { fought: 'done', missed: 'missed', live: 'live', overdue: 'late', upcoming: 'upcoming', unknown: 'not read' }, pcls = { fought: 'd', missed: 'm', live: 'n', overdue: 'o', upcoming: '', unknown: '' };
-    const prog = v.ffaProgress, rows = [h('div', { class: 'ma-ftr e' }, h('span', {}), h('span', {}, 'Before'), h('span', {}, 'start'))]
+    const prog = v.ffaProgress, rows = [h('div', { class: 'ma-ftr e' }, h('span', {}), h('span', {}, 'Cube opening'), h('span', {}, 'start'))]
       .concat(slots.map((s) => h('div', { class: 'ma-ftr ' + pcls[s.m.state] }, h('span', { class: 'tm' }, saSlot(s.m)), h('span', {}, 'Node ' + s.n + ' · ' + (s.n === 11 ? 'Final' : 'Match ' + s.m.no)), h('span', { class: 'sx' }, word[s.m.state]))))
       .concat([h('div', { class: 'ma-ftr e' }, h('span', {}), h('span', {}, 'After'), h('span', {}, 'end'))]);
-    const el = h('div', { class: 'ma-ffa-pop', role: 'dialog', 'aria-label': 'FFA schedule' },
-      h('div', { class: 'ma-ffa-h' }, h('span', {}, 'FFA schedule - Server time'), h('button', { type: 'button', class: 'ma-ib sm', 'aria-label': 'Close', onclick: closeFfa }, '×')),
+    const el = h('div', { class: 'ma-ffa-pop', role: 'dialog', 'aria-label': 'Shadow army schedule' },
+      h('div', { class: 'ma-ffa-h' }, h('span', {}, 'Shadow army nukes - from Cube opening'), h('button', { type: 'button', class: 'ma-ib sm', 'aria-label': 'Close', onclick: closeFfa }, '×')),
       h('div', { class: 'ma-ffa-tl' }, h('div', { class: 'ma-ffa-rail' }), prog != null ? h('div', { class: 'ma-ffa-fill', style: { height: Math.round(prog * RH) + 'px' } }) : null, prog != null ? h('div', { class: 'ma-ffa-mk', style: { top: Math.round(13 + prog * RH - 6) + 'px' } }) : null, ...rows),
-      h('p', { class: 'ma-ffa-n' }, prog == null ? 'Server time not read yet.' : 'Also nukes any overdue fights still uncleared that are past FFA.'));
+      h('p', { class: 'ma-ffa-n' }, prog == null ? 'Cube opening not detected yet.' : 'Each nuke is due that long after the Cube opened. One that is overdue and still open is nuked as soon as it can be.'));
     el.style.visibility = 'hidden'; document.body.append(el); ffaPop = el; ffaPin = !!pin;
     const r = anchor.getBoundingClientRect(), w = el.offsetWidth, hh = el.offsetHeight;
     el.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
@@ -5770,8 +5770,8 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     document.addEventListener('mousedown', ffaOut, true); document.addEventListener('keydown', ffaKey, true);
     ffaDog = setInterval(() => { if (!ffaPop) return clearInterval(ffaDog); if (!ffaPin && !ffaPop.matches(':hover') && !document.querySelector('[data-ffa]:hover')) closeFfa(); }, 400);   // the tab redraws every few seconds: the link under the mouse is a new element, so mouseleave alone can miss
   }
-  const ffaLink = () => h('button', { type: 'button', class: 'ma-ffa', 'data-ffa': '1', title: 'Show the FFA schedule', onmouseenter: (e) => openFfa(e.currentTarget, false), onmouseleave: () => { setTimeout(() => { if (!ffaPin && ffaPop && !ffaPop.matches(':hover')) closeFfa(); }, 180); },
-    onclick: (e) => { stop(e); if (ffaPop && ffaPin) closeFfa(); else { closeFfa(); openFfa(e.currentTarget, true); } } }, 'FFA');
+  const ffaLink = () => h('button', { type: 'button', class: 'ma-ffa', 'data-ffa': '1', title: 'Show the Shadow army nuke schedule', onmouseenter: (e) => openFfa(e.currentTarget, false), onmouseleave: () => { setTimeout(() => { if (!ffaPin && ffaPop && !ffaPop.matches(':hover')) closeFfa(); }, 180); },
+    onclick: (e) => { stop(e); if (ffaPop && ffaPin) closeFfa(); else { closeFfa(); openFfa(e.currentTarget, true); } } }, 'every 5 min');
   /* a Cube Suite node pill: [kind, text, until?]. until = when the cooldown ends (Cube Suite 3.7.0+): shown as the time left, counted from the clock on every redraw */
   const cpill = ([k, t, until]) => {
     const left = until > Date.now() ? fmtDur(until - Date.now()) : '', base = String(t).replace(' · ', ' ');
@@ -5787,7 +5787,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
       return h('div', { class: 'ma-cnr' }, h('b', {}, 'N' + n.node),
         n.locked ? h('span', { class: 'lk' }, 'locked') : segBar('sa4', n.matches.map((m) => h('i', { class: SA_CLS[m.state], title: 'Match ' + m.no + ' · ' + saSlot(m) + ' · ' + SA_WORD[m.state] }))),
         h('em', { title: ms ? ms + ' missed' : '' }, ms ? String(ms) : ''), h('span', {}, n.locked ? '' : f + '/' + n.matches.length)); });
-    const sa = h('div', { class: 'ma-cp' }, h('div', { class: 'ma-cph' }, h('b', {}, 'Shadow army'), h('span', { title: v.schedClear ? 'Scheduled clear is on' : 'Scheduled clear is off (turn it on in Cube Suite)' }, v.schedClear ? h('i', { class: 'ma-cdot' }) : null, 'Clear at ', ffaLink())), ...rows,
+    const sa = h('div', { class: 'ma-cp' }, h('div', { class: 'ma-cph' }, h('b', {}, 'Shadow army'), h('span', { title: v.schedClear ? 'Scheduled clear is on' : 'Scheduled clear is off (turn it on in Cube Suite)' }, v.schedClear ? h('i', { class: 'ma-cdot' }) : null, 'Clear ', ffaLink())), ...rows,
       h('p', { class: 'ma-cpl' }, unread ? 'Not read yet' : nx ? 'Next: N' + nx.node + (nx.node === 11 ? ' final' : ' match ' + nx.m.no) + ' · ' + saSlot(nx.m) : 'All slots done' + (t.missed ? ' · ' + t.missed + ' missed' : '')));
     return [h('div', { class: 'ma-cv2' }, pvp, sa)];
   }
