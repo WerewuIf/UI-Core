@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.20',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.21',
   // Offered to other addons through Core capabilities (guides/CAPABILITIES.md):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.15.20';
+const ID = 'automator', VERSION = '1.15.21';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -534,6 +534,49 @@ const cubeSeq = (fn) => { const p = cubeQ.then(fn); cubeQ = p.catch(() => {}); r
 const cubeWants = () => Run.wanted() && !!((cfg.tasks.cube && cfg.tasks.cube.enabled) || (typeof CubeFast !== 'undefined' && CubeFast.driving()));
 const cubeStatusNow = () => { try { const f = Core.has('cube.status') ? Core.cap('cube.status') : null; return f ? f() : null; } catch (_) { return null; } };   // (sync, safe to poll)
 const cubeLeftOn = () => { const c = cubeStatusNow(); return !!(c && (c.background || c.tyrantAuto)); };   // Cube Suite is set to run on any page, or still carries a Tyrant request from the Automator
+
+/* ---- CUBE MEMO: the last read of the rooms, kept for when there is no live one ------------------------------------------------------------------
+ * Cube Suite publishes the room states (status().nodes) only while its engine runs, and drops them when it stops or the Cube ends. The Automator remembers
+ * the last read, the way the Roster remembers a boss. The rooms, their mobs and caps never needed a live Cube (cube.pve.get); the states are what this adds:
+ *   engine live, Cube open                    -> the live states (remembered as they change)
+ *   engine not running, Cube open when last seen -> the remembered states, marked with their age (that Cube may still be open)
+ *   the Cube ended (the engine saw none), or the memory is older than CUBE_MEMO_FRESH -> NO states: a new Cube starts with rooms locked, so an old "clear"
+ *       would be wrong. The rooms and their mob settings still show, with how long ago the last Cube was
+ *   nothing seen yet                          -> the rooms only                                                                                            */
+const CUBE_MEMO_FRESH = 3 * 3600000;
+// One observation of Cube Suite's status. Returns the SAME object when nothing changed (so the caller only saves on a change).
+const cubeMemoStep = (memo, c, now) => {
+  if (!c || !c.running) return memo;                                  // no engine heartbeat: it says nothing new (and its nodes are gone), keep what was remembered
+  const at = Number(c.seenAt) || now;
+  if (c.instanceId) {
+    if (!memo || memo.instanceId !== c.instanceId) return { instanceId: String(c.instanceId), at, ended: 0, nodes: c.nodes || null };   // a different Cube: the old one is forgotten
+    if (!c.nodes) return memo;
+    if (memo.ended || !memo.nodes || JSON.stringify(memo.nodes) !== JSON.stringify(c.nodes) || at - memo.at >= 60000) return Object.assign({}, memo, { at, ended: 0, nodes: c.nodes });
+    return memo;
+  }
+  return memo && !memo.ended ? Object.assign({}, memo, { ended: now }) : memo;   // the engine runs and sees no Cube: the remembered one is over
+};
+// What the Cube fold shows. kind: live | wait (engine reads this Cube, no states yet) | last (remembered states, with their age) | ended | none. `ago(ts)` words an age.
+const cubeMemoView = (memo, c, now, ago) => {
+  if (c && c.nodes) return { kind: 'live', nodes: c.nodes, at: 0, id: String(c.instanceId || ''), note: '' };
+  const m = memo && memo.at ? memo : null, say = typeof ago === 'function' ? ago : () => '';
+  if (c && c.running && c.instanceId) {
+    if (m && m.instanceId === String(c.instanceId) && m.nodes) return { kind: 'last', nodes: m.nodes, at: m.at, id: m.instanceId, note: 'Cube Suite has not reported room states since ' + say(m.at).replace(/ ago$/, '') + ' ago (it does on its next loop); these are the last ones.' };
+    return { kind: 'wait', nodes: null, at: 0, id: String(c.instanceId), note: 'Cube Suite has not reported room states yet (it does on its next loop).' };
+  }
+  if (!m) return { kind: 'none', nodes: null, at: 0, id: '', note: 'No Cube read yet. Room states show once Cube Suite has seen one: open the Cube page, or switch the Cube on in Tasks. The rooms and mob caps below are saved settings and work without one.' };
+  if (m.ended || !m.nodes || now - m.at > CUBE_MEMO_FRESH) return { kind: 'ended', nodes: null, at: m.ended || m.at, id: m.instanceId, note: 'No Cube open (the last one was #' + m.instanceId + ', ' + say(m.ended || m.at) + '). A new Cube starts with some rooms locked, so states show once it has been read. The rooms and mob caps below are saved settings.' };
+  return { kind: 'last', nodes: m.nodes, at: m.at, id: m.instanceId, note: 'Cube Suite is not running, so these room states are from ' + say(m.at) + ' (Cube #' + m.instanceId + '; it may be over by now). Open the Cube page, or switch the Cube on in Tasks, for a live read.' };
+};
+const cubeMemoStore = Core.store(ID + '-cubememo', { def: null });
+const CubeMemo = (() => {
+  let memo = null; try { memo = cubeMemoStore.get() || null; } catch (_) { /* none */ }
+  const observe = () => { try { const next = cubeMemoStep(memo, cubeStatusNow(), Date.now()); if (next !== memo) { memo = next; if (Tab.isMain()) cubeMemoStore.set(memo); } } catch (_) { /* a memo is a bonus */ } };
+  cubeMemoStore.watch((v) => { if (!Tab.isMain()) memo = v || null; });   // the main tab writes it; the others follow
+  setInterval(observe, 20000); observe();
+  return { observe, get: () => memo, view: (c, ago) => cubeMemoView(memo, c, Date.now(), ago) };
+})();
+/* ---- end CUBE MEMO ---- */
 const cubeTyrantOn = () => !(cfg.tasks.cube && cfg.tasks.cube.tyrant === false);   // Tyrant Conclave switched on for every Cube while the Automator drives (Tasks → Cube): on by default
 const cubeKeep = async () => {                                       // mark the takeover once (and check that Cube Suite answers): with no marker the Automator has not switched anything
   if ((stateStore.get() || {}).cubePrev) return true;
@@ -5283,7 +5326,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 .ma-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;min-width:0}
 .ma-grid.solo{padding:4px 0 0}
 .ma-bb{position:relative;display:flex;align-items:center;gap:8px;min-width:0;padding:6px 9px 6px 7px;border-radius:14px;background:#0f1628;border:1px solid rgba(255,255,255,.06);cursor:pointer;transition:.15s}
-.ma-bb:hover{background:#141d38}
+.ma-bb:hover{background:#141d38}.ma-bb.old .ma-bb-n small{opacity:.6}.ma-bb.old .ma-av-wrap{opacity:.7}
 .ma-bb.pk{cursor:pointer}.ma-bb.ro{cursor:default}.ma-bb.ro:hover{background:#0f1628}.ma-bb.ro.on:hover{background:rgba(75,115,224,.11)}
 .ma-bb.on{background:rgba(75,115,224,.11);border-color:rgba(110,168,255,.38)}
 .ma-bb.open{border-color:#6ea8ff;box-shadow:0 0 0 2px rgba(110,168,255,.16)}
@@ -6388,33 +6431,34 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   const CUBE_WORD = { cleared: 'cleared', joined: 'joined', avail: 'available', cd: 'cooldown', locked: 'locked', mon: 'waiting', idle: 'idle' };   // only used when a pill has no " · state" part
   const cubeLive = ([k]) => k === 'joined' || k === 'avail';
   /* a PvE room as a bubble, like a boss: avatar (dot = live state), name, "picked/total mobs · state", switch (the whole room on / off). Tap it for its mobs and caps. */
-  function cubeRoom(c, d, nm) {
-    const live = ((c.nodes || {}).pve || []).find(([, t]) => cubePillName(t) === nm) || ['idle', nm + ' · idle'];
+  function cubeRoom(c, d, nm, mv) {
+    const none = mv && (mv.kind === 'ended' || mv.kind === 'none');         // no Cube to read: the room is not "idle", there is simply nothing live to say
+    const live = (((mv && mv.nodes) || c.nodes || {}).pve || []).find(([, t]) => cubePillName(t) === nm) || ['idle', nm + ' · ' + (none ? 'no Cube' : 'idle')];
     const kind = CUBE_PILL[live[0]] || '', st = String(live[1]).split(' · ').slice(1).join(' · ') || CUBE_WORD[live[0]] || '';
     const node = d && (d.nodes || []).find((n) => n.label === nm), mobs = node ? node.mobs : [], picked = mobs.filter((m) => m.selected).length, on = picked > 0, open = ui.cubeSel === nm;
-    const at = { class: 'ma-bb' + (on ? ' on' : '') + (open ? ' open' : ''), title: nm + ' (tap for mobs and caps)' };
+    const old = mv && mv.kind === 'last', at = { class: 'ma-bb' + (on ? ' on' : '') + (open ? ' open' : '') + (old ? ' old' : ''), title: nm + ' (tap for mobs and caps)' + (old ? ' · state from ' + ago(mv.at) : '') };
     at.onclick = () => { ui.cubeSel = open ? '' : nm; saveUi(); draw(); };
     return h('div', at,
       avatar(nm, null, { dot: kind }),
-      h('div', { class: 'ma-bb-n' }, h('b', {}, nm), h('small', {}, mobs.length ? picked + '/' + mobs.length + ' mobs · ' : '', h('span', { class: kind ? 'st-' + kind : '' }, st))),
+      h('div', { class: 'ma-bb-n' }, h('b', {}, nm), h('small', {}, mobs.length ? picked + '/' + mobs.length + ' mobs · ' : '', h('span', { class: kind ? 'st-' + kind : '' }, st), old ? ' · ' + ago(mv.at) : '')),
       node && mobs.length ? sw(() => on, (v) => { cubePveSet({ node: { nodeId: node.id, selected: v } }); }, { sm: true, redraw: false }) : null);
   }
   function cubeFold(f, force) {
     const c = cubeSt(); if (!c) return null;                         // Cube Suite is not loaded on this page: the Settings tab explains it, no empty folder here
-    const d = cubePveGet(), n = c.nodes || {}, rooms = cubeRoomNames(d);
+    const d = cubePveGet(), mv = CubeMemo.view(c, ago), n = mv.nodes || {}, rooms = cubeRoomNames(d);
     const shown = rooms.filter((nm) => !f || ['cube', 'crucible', 'pve', nm].join(' ').toLowerCase().includes(f));
     if (f && !shown.length && !'cube crucible pvp sa shadow army'.includes(f)) return null;
     const all = [].concat(n.pvp || [], n.sa || [], n.pve || []).filter(([k]) => k !== 'locked'), done = all.filter(([k]) => k === 'cleared').length;   // locked / not-assigned nodes can never be cleared: leave them out of the goal
-    const head = ['\u{1F9CA} Cube', h('small', {}, !c.running ? (c.background ? 'not read yet' : 'not running') : c.instanceId ? '#' + c.instanceId + ' · ' + (c.mode === 'fast' ? 'fast run' : 'normal') : 'no active Cube')];
+    const head = ['\u{1F9CA} Cube', h('small', {}, (!c.running ? (c.background ? 'not read yet' : 'not running') : c.instanceId ? '#' + c.instanceId + ' · ' + (c.mode === 'fast' ? 'fast run' : 'normal') : 'no active Cube') + (mv.kind === 'last' ? ' · read ' + ago(mv.at) : mv.kind === 'ended' ? ' · last Cube ' + ago(mv.at) : ''))];
     const aside = [all.length ? h('span', { class: 'ma-pill' + (done === all.length ? ' ok' : done ? ' blue' : '') }, done + '/' + all.length) : null].filter(Boolean);
     return fold('grp:cube', !!(c.running || c.background), head, () => {
       const body = [];                                               // PvP and Shadow army live in Overview, the schedule in Settings → Cube, the on / off switch in Tasks; here only the PvE rooms
-      if (!c.nodes) body.push(note(c.instanceId ? 'Cube Suite has not reported room states yet (it does on its next loop).' : 'No live read: room states show while Cube Suite runs. Open the Cube page, or switch the Cube on in Tasks.'));
+      if (mv.note) body.push(note(mv.note));                           // live: nothing to say; otherwise what the states are (remembered, none, waiting) and why
       if (!d) { body.push(note('Needs Cube Suite 3.6.0+ for the PvE rooms (reload so the new version loads).')); return body; }
       body.push(cubePveSettings(d));
       body.push(h('div', { class: 'ma-wv' },
         h('div', { class: 'ma-wv-l' + ((n.pve || []).some(cubeLive) ? ' on' : '') }, h('b', {}, 'PvE'), h('small', {}, 'rooms')),
-        h('div', { class: 'ma-grid' }, shown.map((nm) => cubeRoom(c, d, nm))),
+        h('div', { class: 'ma-grid' }, shown.map((nm) => cubeRoom(c, d, nm, mv))),
         ...(ui.cubeSel && shown.includes(ui.cubeSel) ? [cubePveEditor(ui.cubeSel)] : [])));
       return body;
     }, { force, aside });
