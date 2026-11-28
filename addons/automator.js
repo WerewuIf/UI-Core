@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.23',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.24',
   // Offered to other addons through Core capabilities (guides/CAPABILITIES.md):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.15.22';
+const ID = 'automator', VERSION = '1.15.24';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -888,11 +888,24 @@ const LootData = (() => {
   const norm = (v) => (v && typeof v === 'object' && v.bosses && typeof v.bosses === 'object' ? v : { v: 1, at: 0, bosses: {} });
   let d = norm(lootStore.get());
   const get = (low) => d.bosses[String(low || '').toLowerCase()] || null;
+  // The Gribbles are ONE roster entry ("gribbles") but every Gribble is saved under its own name ("gribble junk-magus"), so a lookup by the roster key found nothing:
+  // no loot ladder, no EXP cap, and the cap fell back to the roster default. The entry now reads every saved record its swarmMatch fits; the same item + requirement
+  // + tier is one row, and the newest read supplies the EXP cap / rate / level requirement.
+  function swarmRec(low) {
+    const f = Roster.get(low); if (!f || f.kind !== 'dungeon-swarm' || !f.swarmMatch) return null;
+    const recs = Object.keys(d.bosses).map((k) => d.bosses[k]).filter((e) => e && e.name && f.swarmMatch.test(e.name) && ((Array.isArray(e.loot) && e.loot.length) || e.expCapDmg > 0));
+    if (!recs.length) return null;
+    const seen = new Set(), loot = [];
+    recs.forEach((e) => (e.loot || []).forEach((it) => { const k = it ? [it.name, it.dmgReq, it.tier].join('|') : ''; if (it && !seen.has(k)) { seen.add(k); loot.push(it); } }));
+    const newest = recs.slice().sort((a, b) => (b.scannedAt || 0) - (a.scannedAt || 0))[0];
+    return Object.assign({}, newest, { name: f.name, loot });
+  }
+  const of = (low) => get(low) || swarmRec(low);                    // a saved record by key, else (the Gribbles) the merged records of every Gribble
   // a dungeon boss's later phases drop the same loot as its first phase: they read the first phase's record
   // a wave boss's later phase has loot of its own only once its own battle page was read (only while it is live): until then it shows the first phase's list,
   // which already carries phase 1's loot (the same in every phase) and the later-phase items its page listed
   const src = (low) => {
-    const f = Roster.get(low), first = f && Roster.canon(f) !== f ? get(Roster.canon(f).low) : null, mine = get(low);
+    const f = Roster.get(low), first = f && Roster.canon(f) !== f ? get(Roster.canon(f).low) : null, mine = of(low);
     if (!first) {                                                  // the first phase never read (the boss was already in phase 2): a later phase's page carries the same loot list
       const sib = f && f.kind === 'wave' && !(mine && mine.loot && mine.loot.length) ? Roster.members(f).map((m) => get(m.low)).find((r) => r && r.loot && r.loot.length) : null;
       return wave2(f, sib ? Object.assign({}, mine || {}, { name: (mine && mine.name) || sib.name, loot: sib.loot }) : mine);
@@ -971,7 +984,7 @@ const LootData = (() => {
     saveCfg();
   }
   lootStore.watch((v) => { d = norm(v); const n = apply(); if (n) log(`🆕 boss loot read added ${n} boss${n === 1 ? '' : 'es'} to the Bosses tab`, 'info'); UI.dirty(); });
-  return { get, src, tiers, top, clear, ownPhase, icon, apply, purge, dismiss, isBossRecord, all: () => d.bosses, at: () => d.at || 0 };
+  return { get, of, src, tiers, top, clear, ownPhase, icon, apply, purge, dismiss, isBossRecord, all: () => d.bosses, at: () => d.at || 0 };
 })();
 
 /* ---- board: what we KNOW about each boss right now. Only a validated page / confirmed reply may change it. -------- */
@@ -3433,9 +3446,31 @@ Object.assign(LootScan, (() => {
     const hard = e.dtype === 'hard', cube = e.dtype === 'crucible', area = hard ? 'Castle' : cube ? 'Cube' : 'Shadowbridge';
     return { sort: 1e6 + (hard ? 0 : cube ? 2e4 : 1e4) + (e.locationId || 0), head: `${area} · location ${e.locationId || '?'}`, short: `${area} #${e.locationId || '?'}` };
   }
+  /* One entry per BOSS, not per saved record: the phases of a boss (Roster groups) are merged, so a general in phase 2 is not listed again next to its first form.
+   * Loot is merged by item + requirement + tier (a later phase's page repeats the earlier phases' loot), phase-only items keep their phase tag. */
+  function bossEntries() {
+    const groups = new Map();
+    Object.values(LootData.all()).filter((e) => e && e.name).forEach((e) => {
+      const d = Roster.get(e.name.toLowerCase()), c = d ? Roster.canon(d) : null, key = c ? 'g:' + c.low : 'n:' + e.name.toLowerCase();
+      if (!groups.has(key)) groups.set(key, { canon: c, recs: [] });
+      groups.get(key).recs.push(e);
+    });
+    return Array.from(groups.values()).map(({ canon, recs }) => {
+      const order = canon ? Roster.members(canon).map((m) => m.low) : [], pos = (e) => { const k = order.indexOf(e.name.toLowerCase()); return k < 0 ? 99 : k; };
+      recs.sort((a, b) => pos(a) - pos(b) || (a.scannedAt || 0) - (b.scannedAt || 0));
+      const first = recs[0], seen = new Map();
+      recs.forEach((r) => (r.loot || []).forEach((l) => {
+        const k = [l.name, l.dmgReq || 0, l.tier || ''].join('|'), o = seen.get(k);
+        if (!o) seen.set(k, Object.assign({}, l)); else { if (l.gp && !o.gp) o.gp = l.gp; if (o.dropPct == null && l.dropPct != null) o.dropPct = l.dropPct; }
+      }));
+      const stats = (r) => [r.levelReq ? `Level req ${fullN(r.levelReq)}` : '', r.expCapPct != null ? `EXP cap ${r.expCapPct}%${r.expCapDmg ? ` (~${shortN(r.expCapDmg)} dmg to reach it)` : ''}` : '', r.expPerDmg != null ? `EXP/DMG ${r.expPerDmg}` : '', r.hp ? `HP ${shortN(r.hp)}` : ''].filter(Boolean).join('  ·  ');
+      const lines = recs.map((r) => ({ name: r.name, text: stats(r) })), same = lines.every((l) => l.text === lines[0].text);
+      return { e: Object.assign({}, first, { name: canon ? canon.name : first.name, loot: Array.from(seen.values()) }), recs, lines, same, scannedAt: Math.max(...recs.map((r) => r.scannedAt || 0)) };
+    });
+  }
   function text() {
     const ridx = new Map(Roster.list.map((d, i) => [d.low, i])), ri = (e) => { const k = ridx.get(e.name.toLowerCase()); return k == null ? -1 : k; };
-    const rows = Object.values(LootData.all()).filter((e) => e && e.name).map((e) => ({ e, w: whereOf(e) }))
+    const rows = bossEntries().map((b) => Object.assign(b, { w: whereOf(b.e) }))
       .sort((a, b) => a.w.sort - b.w.sort || (ri(a.e) - ri(b.e)) || a.e.name.localeCompare(b.e.name));
     const L = [], rule = '='.repeat(78), thin = '-'.repeat(78);
     L.push('AUTOMATOR · BOSS LOOT FINDINGS', rule, `Exported        ${when(Date.now())}   (Automator v${VERSION})`, `Data saved      ${when(LootData.at())}`, `Monsters        ${rows.length}`, '');
@@ -3451,22 +3486,23 @@ Object.assign(LootScan, (() => {
 
     L.push('DETAILS', rule);
     let head = '';
-    rows.forEach(({ e, w }) => {
+    rows.forEach(({ e, w, recs, lines, same, scannedAt }) => {
       if (w.head !== head) { head = w.head; L.push('', `■ ${head}`, thin); }
-      L.push(e.name + (e.boss ? '  [boss location]' : ''));
-      const bits = [e.levelReq ? `Level req ${fullN(e.levelReq)}` : '', e.expCapPct != null ? `EXP cap ${e.expCapPct}%${e.expCapDmg ? ` (~${shortN(e.expCapDmg)} dmg to reach it)` : ''}` : '', e.expPerDmg != null ? `EXP/DMG ${e.expPerDmg}` : '', e.hp ? `HP ${shortN(e.hp)}` : ''].filter(Boolean);
-      L.push('   ' + (bits.join('  ·  ') || 'no stats found'));
+      L.push(e.name + (e.boss ? '  [boss location]' : '') + (recs.length > 1 ? `  (${recs.length} phases)` : ''));
+      if (recs.length > 1) L.push('   Phases: ' + recs.map((r, i) => `${i + 1}. ${r.name}`).join('  →  '));
+      if (same) L.push('   ' + (lines[0].text || 'no stats found'));
+      else lines.forEach((l, i) => L.push(`   Phase ${i + 1}: ${l.text || 'no stats found'}`));
       const loot = (e.loot || []).slice().sort((a, b) => (b.dmgReq || 0) - (a.dmgReq || 0) || (TIER_RANK[a.tier] ?? 9) - (TIER_RANK[b.tier] ?? 9) || String(a.name).localeCompare(String(b.name)));
       if (!loot.length) L.push('   (no loot shown)');
-      loot.forEach((l) => L.push(`   ${(l.dmgReq > 0 ? shortN(l.dmgReq) + ' dmg' : 'no dmg req').padStart(11)}   ${String(l.tier || '').padEnd(10)} ${l.name}${l.dropPct != null ? `  (${l.dropPct}% drop)` : ''}`));
-      L.push(`   scanned ${when(e.scannedAt)}`, '');
+      loot.forEach((l) => L.push(`   ${(l.dmgReq > 0 ? shortN(l.dmgReq) + ' dmg' : 'no dmg req').padStart(11)}   ${String(l.tier || '').padEnd(10)} ${l.name}${l.dropPct != null ? `  (${l.dropPct}% drop)` : ''}${l.gp ? `  [phase ${l.gp} only]` : ''}`));
+      L.push(`   scanned ${when(scannedAt)}`, '');
     });
 
     if (st.notes.length) { L.push('', 'NOT READ / NOTES FROM THE LAST SCAN', thin); st.notes.forEach((n) => L.push('- ' + n)); }
     return L.join('\r\n');
   }
   function download() {
-    const body = text(), n = Object.keys(LootData.all()).length, d = new Date(), p = (x) => String(x).padStart(2, '0');
+    const body = text(), n = bossEntries().length, d = new Date(), p = (x) => String(x).padStart(2, '0');
     const name = `automator-boss-loot-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.txt`;
     try {
       const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([body], { type: 'text/plain;charset=utf-8' })); a.download = name;
@@ -6186,7 +6222,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
         if (md === 'max') { delete o.cap; capped = true; }
         else if (md === 'skip') { o.cap = 0; capped = true; }
         else if (md === 'num') { o.cap = Math.max(0, Math.round(nn) || 0); capped = true; }
-        else if (md === 'exp') { const i = LootData.get(m.low); if (i && i.expCapDmg > 0) { o.cap = i.expCapDmg; capped = true; } }
+        else if (md === 'exp') { const i = LootData.of(m.low); if (i && i.expCapDmg > 0) { o.cap = i.expCapDmg; capped = true; } }
         if (!Object.keys(o).length) delete cfg.bosses[m.low];
       });
       if (capped) capDefs++; else if (mode === 'exp') noExp++;
