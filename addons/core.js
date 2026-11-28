@@ -2549,6 +2549,14 @@
   //   - a use that finished at or after opts.since (when YOU saw the need, ms since epoch) already covers you. Without `since`
   //     the last opts.settleMs (default 3000) count, which is enough for a loop that reacts a moment after another one did.
   //   - opts.force = true skips the sharing and always consumes one.
+  // Ask WITH A REASON, so a stale request can be turned down instead of burning a potion:
+  //   - opts.why     a few words on what you saw ('dead', 'hp 12%', 'stamina < 10'). Echoed back as result.why.
+  //   - opts.since   WHEN you saw it (ms since epoch: the moment you sent the request the server refused, or read the number). Pass it every time: without it
+  //                  Core can only guess with settleMs, and a loop that notices a few seconds late takes a second potion.
+  //   - opts.needed  () => boolean | Promise<boolean>, asked inside the lock after any wait, right before a potion would be used. false = the need is gone
+  //                  (healed meanwhile, stamina came back): nothing is used and the result is { ok:true, used:false, shared:true, reason:'not-needed' }.
+  //   A request that is turned down resolves ok:true, used:false, shared:true with reason 'in-flight' (joined a use already under way),
+  //   'covered' (a use finished after opts.since) or 'not-needed' (opts.needed said no).
   const potions = (() => {
     const norm = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase();
     const STAMINA = 'Large Stamina Potion';
@@ -2622,17 +2630,22 @@
 
     function coordinate(kind, o, act) {
       const since = o.since != null ? o.since : Date.now() - (o.settleMs != null ? o.settleMs : 3000);
-      if (!o.force && flight.has(kind)) return flight.get(kind).then((r) => (r.ok ? Object.assign({}, r, { used: false, shared: true }) : r));
+      const tag = (pr) => (o.why ? pr.then((r) => Object.assign({}, r, { why: String(o.why) })) : pr);    // the asker's own reason rides along on the answer
+      if (!o.force && flight.has(kind)) return tag(flight.get(kind).then((r) => (r.ok ? Object.assign({}, r, { used: false, shared: true, reason: 'in-flight' }) : r)));
       const p = locked('core-potion:' + kind, async () => {
         const last = readLast(kind);
         if (!o.force && last && last.ts >= since) return { ok: true, used: false, shared: true, reason: 'covered' };
+        if (!o.force && typeof o.needed === 'function') {                    // the caller's own last look at whether the need is still there
+          let need = true; try { need = !!(await o.needed()); } catch (_) { need = true; }       // a check that fails never blocks a potion
+          if (!need) return { ok: true, used: false, shared: true, reason: 'not-needed' };
+        }
         const r = await act();
         if (r.ok) writeLast(kind);
         return r;
       }).catch((err) => ({ ok: false, used: false, shared: false, reason: 'failed', message: String((err && err.message) || err) }))
         .finally(() => { if (flight.get(kind) === p) flight.delete(kind); });
       flight.set(kind, p);
-      return p;
+      return tag(p);
     }
 
     return {
@@ -3887,7 +3900,7 @@
 
   /* ------------------------------------------------------------ export --- */
   const Core = {
-    __isCore: true, apiLevel: API, version: '3.22.1', debug: false, tabId: TAB,
+    __isCore: true, apiLevel: API, version: '3.22.2', debug: false, tabId: TAB,
     esc, sleep, debounce, fmt, int, compact, parseNum, parseJson,
     on, off, once, emit,
     state, store, storage, player,
