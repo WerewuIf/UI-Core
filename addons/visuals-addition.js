@@ -1,7 +1,8 @@
 /* ==========================================================================
  * Visuals  (Core addon, one file, five modules)
  *
- *   sidebar          every page      your menu order (drag to rearrange), submenus, the guild's OPEN DUNGEONS under Guild, Battle Pass daily quests,
+ *   sidebar          every page      your menu order (drag to rearrange), submenus, the WAVE GATES (Grakthar / Olympus) under Home, the Stats entry,
+ *                                    the guild's OPEN DUNGEONS under Guild, Battle Pass daily quests,
  *                                    your WEEKLY RANK and damage under your name
  *   pets             pets.php        Feed button on each pet with the treats that reach the next level
  *   dungeon-attack   guild_dungeon_location.php   Quick attack panel: hit every monster you tick, for a set number of hits or until the
@@ -14,7 +15,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.1.5", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.1.6", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -100,8 +101,13 @@ const VS = (() => {
 
   /* The order you asked for. `native` = the href prefix of the game's own entry (used to borrow its current label/icon and to find the newest event). */
   const A = (id, icon, label, href) => ({ id, icon, label, href });
+  const W = (id, label, gate, wave) => A(id, '⚔️', label, '/active_wave.php?gate=' + gate + '&wave=' + wave);   // one wave gate
+  const H = (id, head) => ({ id, head });                                                                     // a small heading between groups of submenu links
   const ITEMS = [
     { id: 'event',        icon: '🔥', label: 'Emberfall Event',   href: '/event_page.php', event: true },
+    { id: 'home',         icon: '🏠', label: 'Home',              href: '/game_dash.php', keepNativeLabel: true,
+      kids: [H('gh-grakthar', 'Grakthar'), W('gw-3-3', 'Wave 1  🧌 👹 🛡️', 3, 3), W('gw-3-5', 'Wave 2  👹 🦖 🛡️', 3, 5), W('gw-3-8', 'Wave 3  🦖 🐉 🛡️', 3, 8),
+             H('gh-olympus', 'Olympus'), W('gw-5-9', 'Wave 1  🏛️ 🔱 🛡️', 5, 9), W('gw-5-10', 'Hermes  🏛️ ⚚ 🛡️', 5, 10), W('gw-5-11', 'Artemis  🏛️ 🏹 🛡️', 5, 11)] },
     { id: 'guild',        icon: '🏰', label: 'Guild',             href: '/guild_dash.php', dungeons: true,
       kids: [A('war', '🗺️', 'Territory War', '/world_map.php'), A('gdungeon', '🕳️', 'Guild Dungeon', '/guild_dungeon.php')] },
     { id: 'battlepass',   icon: '🎟️', label: 'Battle Pass',       href: '/battle_pass.php', quests: true },
@@ -110,6 +116,7 @@ const VS = (() => {
     { id: 'artisans',     icon: '⚒️', label: 'Artisans Guild',    href: '/blacksmith.php',
       kids: [A('blacksmith', '⚒️', 'Blacksmith', '/blacksmith.php'), A('forge', '🔥', 'Legendary Forge', '/legendary_forge.php'), A('decraft', '🪓', 'Decraft Altar', '/legendary_decraft.php')] },
     { id: 'adventurers',  icon: '✨', label: 'Adventurers Guild', href: '/adventurers_guild.php', keepNativeLabel: true },
+    { id: 'stats',        icon: '📊', label: 'Stats',             href: '/stats.php' },
     { id: 'crystals',     icon: '💎', label: 'Power Crystals',    href: '/power_crystals.php' },
     { id: 'pets',         icon: '🐾', label: 'Pets',              href: '/pets.php' },
     { id: 'inventory',    icon: '🎒', label: 'Inventory',         href: '/inventory.php' },
@@ -121,9 +128,7 @@ const VS = (() => {
       kids: [A('secondary', '☾', 'Secondary Class', '/secondary_classes.php'), A('advanced', '✦', 'Advanced Class', '/advanced_classes.php')] },
     { id: 'shadow',       icon: '🥷', label: 'Shadow Army',       href: '/shadow_army.php' },
     // off by default (still in the options list if you want them back)
-    { id: 'home',         icon: '🏠', label: 'Home',              href: '/game_dash.php',         hidden: true },
     { id: 'mail',         icon: '✉',  label: 'Mail',              href: '/game_mail.php',         hidden: true },
-    { id: 'stats',        icon: '📊', label: 'Stats',             href: '/stats.php',             hidden: true },
     { id: 'browse',       icon: '⚑',  label: 'Browse Guilds',     href: '/guild_join_create.php', hidden: true },
   ];
 
@@ -135,7 +140,7 @@ const VS = (() => {
       fields: [
         { key: 'items', type: 'orderlist', label: 'Menu items', help: 'Tick = shown. Drag the bars on the right of a row to change the order.', items: ITEMS.map(({ id, icon, label, hidden }) => ({ id, icon, label, hidden: !!hidden })) },
         { key: 'showNew', type: 'bool', label: 'Keep new game menu items', help: 'A menu entry the game adds later that is not in the list above is shown at the end.', default: true },
-        { key: 'submenus', type: 'bool', label: 'Show submenus', help: 'A ▸ button on Guild, PvP, Artisans Guild, Merchant and Classes opens their other pages.', default: true },
+        { key: 'submenus', type: 'bool', label: 'Show submenus', help: 'A ▸ button on Home (the wave gates), Guild, PvP, Artisans Guild, Merchant and Classes opens their other pages.', default: true },
         { key: 'quests', type: 'bool', label: 'Daily quests under Battle Pass', help: 'A ▸ button on Battle Pass shows today\'s quests with progress. Loaded only when you open it.', default: true },
         { key: 'dungeons', type: 'bool', label: 'Open dungeons under Guild', help: 'The Guild group lists the dungeons your guild has open right now, each linking to its map. It starts open; the list is read at most every 2 minutes.', default: true },
         { key: 'weekly', type: 'bool', label: 'Weekly rank and damage', help: 'Your weekly leaderboard rank next to your level in the menu, and your weekly damage under it. Read from the Weekly page at most every 5 minutes.', default: true },
@@ -350,7 +355,9 @@ const VS = (() => {
     const own = samePage(item.href, here) && (!item.event || query(item.href).get('event') === here.query.get('event'));
     if (!kids && !hasQ && !hasD) return link(item, own);
 
-    const kidActive = !!kids && kids.some((k) => samePage(k.href, here));
+    // A wave gate shares one page with the others: it is the current one only when gate AND wave match.
+    const kidOn = (k) => !k.head && samePage(k.href, here) && (!/[?&]wave=/.test(k.href) || (query(k.href).get('gate') === here.query.get('gate') && query(k.href).get('wave') === here.query.get('wave')));
+    const kidActive = !!kids && kids.some(kidOn);
     const saved = openState()[item.id];
     const open = (saved === 1 ? true : saved === 0 ? false : hasD) || kidActive;   // untouched: the Guild group starts open so its dungeons show
     const grp = el('div', { class: 'uic-side-grp' + (open ? ' is-open' : ''), 'data-uic': item.id });
@@ -366,7 +373,7 @@ const VS = (() => {
       } }, '▸');
     grp.append(
       el('div', { class: 'uic-side-head' }, link(item, own || kidActive), chev),
-      el('div', { class: 'uic-side-sub' }, kids ? kids.map((k) => link(k, samePage(k.href, here), 'uic-sub')) : null, panel, dpanel));
+      el('div', { class: 'uic-side-sub' }, kids ? kids.map((k) => (k.head ? el('div', { class: 'uic-sub-head' }, k.head) : link(k, kidOn(k), 'uic-sub'))) : null, panel, dpanel));
     if (open) load();
     return grp;
   }
@@ -399,7 +406,7 @@ const VS = (() => {
         out.push(item);
       });
       if (showNew) {
-        const known = new Set(ITEMS.flatMap((i) => [path(i.href)].concat((i.kids || []).map((k) => path(k.href)))));
+        const known = new Set(ITEMS.flatMap((i) => [path(i.href)].concat((i.kids || []).filter((k) => k.href && !/\?/.test(k.href)).map((k) => path(k.href)))));
         const shownEvent = out.find((o) => o.id === 'event');
         native.forEach((n) => {
           const p = path(n.href);
@@ -442,6 +449,8 @@ const VS = (() => {
       '.uic-side-sub{display:none;margin:6px 0 0 14px}',
       '.uic-side-grp.is-open>.uic-side-sub{display:block}',
       '.side-nav-item.uic-sub{font-size:12px;padding:7px 10px;margin-bottom:6px;border-left:3px solid #7f89ff;box-shadow:none}',
+      '.uic-sub-head{font-size:11px;font-weight:700;color:#cfd3ea;margin:8px 0 6px 2px}',
+      '.uic-sub-head:first-child{margin-top:0}',
       '.uic-side-quests,.uic-side-open{margin-bottom:6px}',
       '.side-nav-item.uic-dg{border-left-color:#5aa4e5}',
       '.uic-dg-when{display:block;font-size:10px;font-weight:400;color:#9aa0b8;margin-top:1px}',
