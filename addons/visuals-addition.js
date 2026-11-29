@@ -8,9 +8,12 @@
  *   dungeon-attack   guild_dungeon_location.php   Quick attack panel: every monster starts ticked (tick a whole kind at once); pick Hits (a number of hits on each monster) or
  *                                    Per mob (each kind gets its own rule: a damage cap, EXP cap, a loot tier or item, hits, or skip) and press Attack.
  *                                    Always on, not options: Eco attack choice (starts with Slash on an unlearned monster), no pause between hits, join a monster first.
- *                                    Other settings: the Bigger hit switch (rules that stop at a cap: reach it even when the monster has less HP left) and the two potion switches.
+ *                                    Other settings: the Overdamage switch (rules that stop at a cap: reach it even when the monster has less HP left) and the two potion switches (Stamina Pot, HP Pot).
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
+ *
+ *   v2.2.11 Quick attack: the three switches are labelled Overdamage (was "Bigger hit when HP is low"), Stamina Pot and HP Pot (were "Drink stamina potion when empty" / "Drink HP potion when dead");
+ *           the old wording is now the hover text. New Hide dead / Show dead (N) link in the header: dead rows leave the list (the kind boxes still show them); remembered between visits.
  *
  *   v2.2.10 Quick attack rows: the body of a row never takes you to the battle. A living row toggles on a tap anywhere except the picture and the name's own text; a dead row
  *           (nothing to select) used to open on any tap, now only its picture, name or View button open it. A status pill (joined / dead...) no longer counts as the name.
@@ -815,7 +818,7 @@ const VS = (() => {
     ['hits',    'Hits',     'A set number of hits on each monster.'],
     ['monster', 'Per mob',  'Each kind gets its own rule: a damage cap, EXP cap, a loot tier or item, a number of hits, or skip.'],
   ];
-  const DEFAULTS = { skill: 1, mode: 'hits', hits: 1, mobCaps: {}, mobRules: {}, overkill: true, staminaPotion: false, hpPotion: false };
+  const DEFAULTS = { skill: 1, mode: 'hits', hits: 1, mobCaps: {}, mobRules: {}, hideDead: false, overkill: true, staminaPotion: false, hpPotion: false };
   /* Not options any more: the attack is always picked the Eco way (saves stamina), there is no pause between hits, and a monster is always joined first. */
   const Core = window.Core;
   const hasSettings = VS.ok;
@@ -831,6 +834,7 @@ const VS = (() => {
         { key: 'hits', type: 'number', hidden: true, min: 1, max: 100000, default: DEFAULTS.hits },
         { key: 'mobCaps', type: 'json', hidden: true, default: DEFAULTS.mobCaps },
         { key: 'mobRules', type: 'json', hidden: true, default: DEFAULTS.mobRules },
+        { key: 'hideDead', type: 'bool', hidden: true, default: DEFAULTS.hideDead },
         { key: 'overkill', type: 'bool', hidden: true, default: DEFAULTS.overkill },
         { key: 'staminaPotion', type: 'bool', hidden: true, default: DEFAULTS.staminaPotion },
         { key: 'hpPotion', type: 'bool', hidden: true, default: DEFAULTS.hpPotion },
@@ -1278,7 +1282,7 @@ const VS = (() => {
   }
 
   /* -------------------------------------------------------------------- UI */
-  let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, bodyEl = null, kindsEl = null, toggleBtn = null;
+  let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, bodyEl = null, kindsEl = null, toggleBtn = null, deadBtn = null;
   const checks = {};
   // Which rows are unticked is remembered per page (a reload, or opening a monster and coming back, keeps it). New monsters start ticked.
   const selKey = 'uic_da_off_' + location.pathname + location.search;
@@ -1300,8 +1304,15 @@ const VS = (() => {
   }
   // Everything that can be attacked is ticked from the start: pick the stop rule and press Attack. Tick or untick a whole KIND of monster
   // in the grid, or single monsters on the map. The button always says what it will do: "Attack all 31" or "Attack 12 of 31".
+  // Hide dead: dead rows leave the list (the kind chips still show them). One class on <body> does it, so a row that dies mid-run or is added later follows the same rule.
+  function paintDeadBtn() {
+    const hide = !!S.get('hideDead'), n = cards().filter(isDead).length;
+    document.body.classList.toggle('uic-da-nodead', hide);
+    if (deadBtn) { deadBtn.hidden = !n; deadBtn.textContent = (hide ? 'Show dead' : 'Hide dead') + ' (' + n + ')'; deadBtn.setAttribute('aria-pressed', String(hide)); }
+  }
   function refreshBar() {
     if (!bar) return;
+    paintDeadBtn();
     const alive = cards().filter((c) => !isDead(c)), n = picked().length, total = alive.length;
     if (toggleBtn) toggleBtn.textContent = n && n === total ? 'Select none' : 'Select all';
     attackBtn.textContent = !n ? 'Select monsters' : total === 1 ? 'Attack 1 monster' : n === total ? 'Attack all ' + n : 'Attack ' + n + ' of ' + total;
@@ -1508,6 +1519,7 @@ const VS = (() => {
     if (skillSel) skillSel.value = String(S.get('skill'));
     syncMode();
     ['overkill', 'staminaPotion', 'hpPotion'].forEach((k) => { if (checks[k]) checks[k].input.checked = !!S.get(k); });
+    paintDeadBtn();
     drawBody();
   }
 
@@ -1578,13 +1590,14 @@ const VS = (() => {
     statusEl = el('div', { class: 'uic-da-status', role: 'status', 'aria-live': 'polite' });
     kindsEl = el('div', { class: 'uic-da-kinds', role: 'group', 'aria-label': 'Monster kinds' });
     toggleBtn = el('button', { class: 'uic-da-link', type: 'button', onclick: () => { const all = picked().length === cards().filter((c) => !isDead(c)).length; selectWhere(() => !all); } }, 'Select none');
-    overkillEl = check('overkill', 'Bigger hit when HP is low', 'When a monster has less HP left than the cap needs, use a bigger attack so the damage still reaches the cap. Works from the damage learned for that monster.');
+    overkillEl = check('overkill', 'Overdamage', 'Bigger hit when HP is low: when a monster has less HP left than the cap needs, use a bigger attack so the damage still reaches the cap. Works from the damage learned for that monster.');
+    deadBtn = el('button', { class: 'uic-da-link', type: 'button', title: 'Hide the dead monsters from the list (they cannot be attacked). The kind boxes still show them.', onclick: () => { S.set('hideDead', !S.get('hideDead')); paintDeadBtn(); } }, 'Hide dead');
     bar = el('section', { class: 'uic-da', 'aria-label': 'Quick attack' },
-      el('div', { class: 'uic-da-head' }, el('span', { class: 'uic-da-title' }, 'Quick attack'), toggleBtn),
+      el('div', { class: 'uic-da-head' }, el('span', { class: 'uic-da-title' }, 'Quick attack'), el('div', { class: 'uic-da-hlinks' }, deadBtn, toggleBtn)),
       modeSel, hintEl, bodyEl, kindsEl, overkillEl,
       el('div', { class: 'uic-da-drink', role: 'group', 'aria-label': 'Potions' },
-        check('staminaPotion', 'Drink stamina potion when empty', 'Uses a Large Stamina Potion (sidebar first, then inventory) when no attack is affordable, then carries on.'),
-        check('hpPotion', 'Drink HP potion when dead', 'Uses a Full HP Potion when you die, then carries on.')),
+        check('staminaPotion', 'Stamina Pot', 'Drinks a stamina potion when empty: uses a Large Stamina Potion (sidebar first, then inventory) when no attack is affordable, then carries on.'),
+        check('hpPotion', 'HP Pot', 'Drinks an HP potion when dead: uses a Full HP Potion when you die, then carries on.')),
       el('div', { class: 'uic-da-go' }, attackBtn, stopBtn),
       statusEl);
     // Same spot as the old Veyra addon: inside the Monsters panel, right under its heading (the list stays on screen).
@@ -1609,7 +1622,9 @@ const VS = (() => {
       .uic-da>*{grid-column:1/-1;min-width:0}
       .uic-da-head{display:flex;align-items:center;justify-content:space-between;gap:16px}
       .uic-da-title{font-size:16px;font-weight:700;color:${T.t1}}
+      .uic-da-hlinks{display:flex;align-items:center;gap:4px}
       .uic-da-head .uic-da-link{margin:-4px -8px -4px 0}
+      body.uic-da-nodead .mon.uic-da-dead{display:none!important}
       .uic-da-hint{margin:0;font-size:13px;color:${T.t3}}
       .uic-da-body{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}
       .uic-da-body:empty{display:none}
@@ -1738,7 +1753,7 @@ const VS = (() => {
     if (host) new MutationObserver(() => { cards().forEach(decorateCard); if (!kindsEl.contains(document.activeElement)) drawKinds(); refreshBar(); schedulePlans(); ensureInfo(); keepUnderLootBar(); }).observe(host, { childList: true });
     if (hasSettings) {
       let snap = '';
-      const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'mobCaps', 'mobRules', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
+      const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'mobCaps', 'mobRules', 'hideDead', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
       snap = shown();
       VS.onChange(ID, () => { const now = shown(); if (now === snap) return; snap = now; if (!bar.contains(document.activeElement)) syncControls(); });   // another tab changed it
     }
