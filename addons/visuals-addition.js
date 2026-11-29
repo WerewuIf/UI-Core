@@ -5,12 +5,15 @@
  *                                    the guild's OPEN DUNGEONS under Guild, Battle Pass daily quests,
  *                                    your WEEKLY RANK and damage under your name
  *   pets             pets.php        Feed button on each pet with the treats that reach the next level
- *   dungeon-attack   guild_dungeon_location.php   Quick attack panel: every monster starts ticked (tick a whole kind at once); pick Hits (a number of hits on each monster) or
- *                                    Per mob (each kind gets its own rule: a damage cap, EXP cap, a loot tier or item, hits, or skip) and press Attack.
+ *   dungeon-attack   guild_dungeon_location.php   Quick attack panel: every monster starts ticked (tick a whole kind at once); each kind gets its own rule (a damage cap, EXP cap, a loot
+ *                                    tier or item, a number of hits, or skip) and you press Attack.
  *                                    Always on, not options: Eco attack choice (starts with Slash on an unlearned monster), no pause between hits, join a monster first.
  *                                    Other settings: the Overdamage switch (rules that stop at a cap: reach it even when the monster has less HP left) and the two potion switches (Stamina Pot, HP Pot).
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
+ *
+ *   v2.2.15 Quick attack: no more Hits / Per mob switch. The panel is always Per mob: every kind has its own rule (Cap, EXP cap, Loot, Hits or Skip) from the start. The "N hits each" box and the mode setting are
+ *           gone (a mode saved by an older version is ignored). The attack picker, which only a Hits rule uses, shows up only while some kind is on the Hits rule.
  *
  *   v2.2.14 Quick attack: the EXP cap is the damage the battle page says. Its "EXP Cap  20.00%  Deal ~7,000,000 dmg to hit cap." block is read for the number after "Deal" (shown as 7M); it used to take the 20 of
  *           "20.00%" as the damage. If the "Deal" sentence is missing, that % of the monster's max HP stands in. The Ctrl / Cmd / Shift + click shortcut is gone: the picture and the name always open the
@@ -65,7 +68,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.14", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.15", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -828,11 +831,7 @@ const VS = (() => {
   const ATTACK_DMG_KEY = 'autocube_pve_attackdmg_';
   const DMG_HISTORY_MAX = 20, OUTLIER_LOW_MULT = 0.5, OUTLIER_MULT = 1.5, KEEP_FRACTION = 0.6;
   /* Same stopping rules as Cube Suite's PvE caps (and the old Veyra auto farm): what "until damage on the monster" means. */
-  const MODES = [
-    ['hits',    'Hits',     'A set number of hits on each monster.'],
-    ['monster', 'Per mob',  'Each kind gets its own rule: a damage cap, EXP cap, a loot tier or item, a number of hits, or skip.'],
-  ];
-  const DEFAULTS = { skill: 1, mode: 'hits', hits: 1, mobCaps: {}, mobRules: {}, hideDead: false, groupKinds: false, groupOpen: {}, overkill: true, staminaPotion: false, hpPotion: false };
+  const DEFAULTS = { skill: 1, hits: 1, mobCaps: {}, mobRules: {}, hideDead: false, groupKinds: false, groupOpen: {}, overkill: true, staminaPotion: false, hpPotion: false };
   /* Not options any more: the attack is always picked the Eco way (saves stamina), there is no pause between hits, and a monster is always joined first. */
   const Core = window.Core;
   const hasSettings = VS.ok;
@@ -844,7 +843,6 @@ const VS = (() => {
       title: 'Dungeon Attack', icon: '⚡',
       fields: [
         { key: 'skill', type: 'select', hidden: true, options: SKILLS.map((s) => [s[0], s[2] + ' (' + s[0] + ' stamina)']), default: DEFAULTS.skill },
-        { key: 'mode', type: 'select', hidden: true, options: MODES.map((m) => [m[0], m[1]]), default: DEFAULTS.mode },
         { key: 'hits', type: 'number', hidden: true, min: 1, max: 100000, default: DEFAULTS.hits },
         { key: 'mobCaps', type: 'json', hidden: true, default: DEFAULTS.mobCaps },
         { key: 'mobRules', type: 'json', hidden: true, default: DEFAULTS.mobRules },
@@ -887,16 +885,14 @@ const VS = (() => {
   };
   const parseJson = (raw) => { if (Core && Core.parseJson) return Core.parseJson(raw); try { return JSON.parse(raw); } catch (_) { return null; } };
   const DBG = { last: null };
-  const modeOf = () => { const m = String(S.get('mode')); return MODES.some((x) => x[0] === m) ? m : 'hits'; };
   const damageModelOf = () => 'eco';
   const mobCaps = () => { const v = S.get('mobCaps'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; };
   const mobRules = () => { const v = S.get('mobRules'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; };
   /* Per mob: every kind picks its own stop rule (saved by monster name). The number a "Cap" rule uses is kept in mobCaps, so older saved caps still work and
-     a kind keeps its number when it is switched to another rule and back. ruleFor() turns the panel's mode (or the kind's own rule) into what ONE monster is given. */
+     a kind keeps its number when it is switched to another rule and back. ruleFor() turns the kind's own rule into what ONE monster is given. */
   const RULES = ['cap', 'exp', 'loot', 'hits', 'skip'];
   function ruleFor(name) {
-    const gm = modeOf(), k = norm(name);
-    if (gm === 'hits') return { mode: 'hits', hits: Math.max(1, Math.floor(Number(S.get('hits')) || 1)) };
+    const k = norm(name);
     const r = mobRules()[k] || {}, kind = RULES.includes(r.rule) ? r.rule : 'cap';
     if (kind === 'skip') return { mode: 'skip', why: 'skipped by its rule' };
     if (kind === 'cap') { const v = num(mobCaps()[k]); return v ? { mode: 'fixed', cap: v } : { mode: 'skip', why: 'no cap set' }; }
@@ -1180,7 +1176,7 @@ const VS = (() => {
       let c = byMid(mid);
       if (!c || isDead(c)) { run.done++; continue; }
       const name = nameOf(c);
-      const rule = ruleFor(name);                                  // its own rule in Per mob, otherwise the panel's mode
+      const rule = ruleFor(name);                                  // the rule of its kind
       if (rule.mode === 'skip') { const why1 = name + ': ' + rule.why; if (!run.skipped.includes(why1)) run.skipped.push(why1); run.done++; continue; }      // listed once per kind
       const mode = rule.mode, hits = rule.hits;
 
@@ -1302,7 +1298,7 @@ const VS = (() => {
   }
 
   /* -------------------------------------------------------------------- UI */
-  let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, bodyEl = null, kindsEl = null, toggleBtn = null, deadBtn = null, groupBtn = null, hostObs = null;
+  let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, bodyEl = null, kindsEl = null, toggleBtn = null, deadBtn = null, groupBtn = null, hostObs = null;
   const checks = {};
   // Which rows are unticked is remembered per page (a reload, or opening a monster and coming back, keeps it). New monsters start ticked.
   const selKey = 'uic_da_off_' + location.pathname + location.search;
@@ -1543,7 +1539,7 @@ const VS = (() => {
   }
 
   // The kinds grid: one cell per kind of monster that is still alive. Its box ticks / unticks every monster of that kind (a dash = some of them).
-  // In Per mob mode the same cell also holds that kind's damage cap. A kind that is all dead stays in every mode (greyed, "dead"): in Per mob its cap can still be
+  // The same cell also holds that kind's rule. A kind that is all dead stays (greyed, "dead"): its rule can still be
   // set for the next dungeon (caps are saved by monster name), in the other modes it shows the same dead kinds as the rows below.
   const kindEls = new Map();
   let noneEl = null;
@@ -1604,7 +1600,7 @@ const VS = (() => {
       hitsIn.addEventListener('change', () => { const v = Math.max(1, Math.floor(num(hitsIn.value) || 1)); hitsIn.value = String(v); saveRule({ hits: v }); schedulePlans(); });
       const lootSel = el('select', { class: 'uic-da-control uic-da-mobloot', 'aria-label': 'Loot to reach for ' + name, title: 'Stop when ' + name + ' has done the damage needed for this loot' });
       lootSel.addEventListener('change', () => { saveRule({ loot: lootSel.value }); schedulePlans(); });
-      ruleSel.addEventListener('change', () => { saveRule({ rule: ruleSel.value }); chip.dataset.rule = ruleSel.value; paintKindLoot(); schedulePlans(); ensureInfo(); });
+      ruleSel.addEventListener('change', () => { saveRule({ rule: ruleSel.value }); chip.dataset.rule = ruleSel.value; paintKindLoot(); paintSkill(); schedulePlans(); ensureInfo(); });
       const ctl = el('span', { class: 'uic-da-mobctl' }, ruleSel, cap, hitsIn, lootSel);
       const chip = el('label', { class: 'uic-da-kind', title: 'Tick or untick every ' + name, 'data-rule': rule0 }, box, el('span', { class: 'uic-da-kname' }, name), count, ctl);
       kindEls.set(k, { box, count, chip, ruleSel, lootSel });
@@ -1612,33 +1608,22 @@ const VS = (() => {
     });
     noneEl = el('div', { class: 'uic-da-muted uic-da-none' }, 'No monsters left to attack.'); noneEl.hidden = true;
     kindsEl.replaceChildren(...kids, noneEl);
-    refreshMobGroupCounts(); paintKindLoot();
+    refreshMobGroupCounts(); paintKindLoot(); paintSkill();
   }
-  // The part of the panel that depends on the selected stop rule.
+  // The attack picker is only needed by a kind on the Hits rule (every other rule picks its attack itself, Eco), so it shows only while one is.
+  function paintSkill() {
+    const any = [...kindEls.values()].some((e) => e.ruleSel.value === 'hits' && !e.ruleSel.disabled);
+    if (skillSel) skillSel.hidden = !any;
+    if (bodyEl) bodyEl.hidden = !any;
+  }
   function drawBody() {
     if (!bodyEl) return;
-    const mode = modeOf();
-    const kids = [];
-    if (mode === 'hits') {
-      const inp = el('input', { class: 'uic-da-control uic-da-num', type: 'number', min: '1', max: '100000', value: String(S.get('hits')), 'aria-label': 'Hits per monster', title: 'Hits per monster' });
-      inp.addEventListener('change', () => { const v = Math.max(1, Math.floor(Number(inp.value) || 1)); inp.value = String(v); S.set('hits', v); schedulePlans(); });
-      kids.push(skillSel, el('label', { class: 'uic-da-unit' }, inp, el('span', null, 'hits each')));
-    }
-    // Hits is self-explanatory (an attack and a number). Per mob gets ONE line: the rule is set on each kind below, the attack is always Eco.
-    if (hintEl) { hintEl.hidden = mode === 'hits'; hintEl.textContent = mode === 'hits' ? '' : 'Set a rule for each kind below. The attack is picked for you (Eco): the cheapest one that still reaches the rule.'; hintEl.title = mode === 'hits' ? '' : 'Eco uses the damage it has learned for each monster, and starts with Slash on a monster it has not learned yet.'; }
-    if (overkillEl) overkillEl.hidden = mode === 'hits';
-    bodyEl.replaceChildren(...kids);
-    if (kindsEl) kindsEl.classList.toggle('caps', mode === 'monster');
+    if (hintEl) { hintEl.textContent = 'Set a rule for each kind below. The attack is picked for you (Eco): the cheapest one that still reaches the rule.'; hintEl.title = 'Eco uses the damage it has learned for each monster, and starts with Slash on a monster it has not learned yet. A kind on the Hits rule uses the attack chosen here.'; }
+    bodyEl.replaceChildren(skillSel);
     drawKinds(); schedulePlans(); ensureInfo();
-  }
-  function syncMode() {
-    if (!modeSel) return;
-    const cur = modeOf();
-    modeSel.querySelectorAll('.uic-da-segbtn').forEach((b) => { const on = b.dataset.mode === cur; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); });
   }
   function syncControls() {
     if (skillSel) skillSel.value = String(S.get('skill'));
-    syncMode();
     ['overkill', 'staminaPotion', 'hpPotion'].forEach((k) => { if (checks[k]) checks[k].input.checked = !!S.get(k); });
     paintDeadBtn(); paintGroups();
     drawBody();
@@ -1701,23 +1686,21 @@ const VS = (() => {
       checks[key] = { input, label };
       return label;
     };
-    skillSel = el('select', { class: 'uic-da-control uic-da-skill', title: 'Attack used in Hits mode', 'aria-label': 'Attack' }, SKILLS.map((s) => el('option', { value: String(s[0]) }, s[2] + ' · ' + s[0] + ' stamina')));
+    skillSel = el('select', { class: 'uic-da-control uic-da-skill', title: 'Attack used by the kinds on the Hits rule', 'aria-label': 'Attack' }, SKILLS.map((s) => el('option', { value: String(s[0]) }, s[2] + ' · ' + s[0] + ' stamina')));
     skillSel.addEventListener('change', () => { S.set('skill', Number(skillSel.value)); schedulePlans(); });
-    modeSel = el('div', { class: 'uic-da-seg', role: 'radiogroup', 'aria-label': 'Stop when' },
-      MODES.map(([id, label, tip]) => el('button', { class: 'uic-da-segbtn', type: 'button', role: 'radio', 'data-mode': id, title: tip, onclick: () => { S.set('mode', id); syncMode(); drawBody(); } }, label)));
     bodyEl = el('div', { class: 'uic-da-body' });
     hintEl = el('div', { class: 'uic-da-hint' });
     attackBtn = el('button', { class: 'btn uic-da-primary', type: 'button', onclick: () => attackMonsters(picked().map(midOf)) }, 'Attack');
     stopBtn = el('button', { class: 'btn uic-da-stop', type: 'button', onclick: () => { run.stop = true; run.note = 'Stopping after this hit…'; paintStatus(); } }, 'Stop');
     statusEl = el('div', { class: 'uic-da-status', role: 'status', 'aria-live': 'polite' });
-    kindsEl = el('div', { class: 'uic-da-kinds', role: 'group', 'aria-label': 'Monster kinds' });
+    kindsEl = el('div', { class: 'uic-da-kinds caps', role: 'group', 'aria-label': 'Monster kinds' });
     toggleBtn = el('button', { class: 'uic-da-link', type: 'button', onclick: () => { const all = picked().length === cards().filter((c) => !isDead(c)).length; selectWhere(() => !all); } }, 'Select none');
     overkillEl = check('overkill', 'Overdamage', 'Bigger hit when HP is low: when a monster has less HP left than the cap needs, use a bigger attack so the damage still reaches the cap. Works from the damage learned for that monster.');
     deadBtn = el('button', { class: 'uic-da-link', type: 'button', title: 'Hide the dead monsters from the list (they cannot be attacked). The kind boxes still show them.', onclick: () => { S.set('hideDead', !S.get('hideDead')); paintDeadBtn(); } }, 'Hide dead');
     groupBtn = el('button', { class: 'uic-da-link', type: 'button', title: 'Fold monsters of the same kind, dead ones too, into one row (living ones highest HP first). Tap the row to tick the whole kind, the arrow on it to open it.', onclick: () => { S.set('groupKinds', !S.get('groupKinds')); paintGroups(); } }, 'Group kinds');
     bar = el('section', { class: 'uic-da', 'aria-label': 'Quick attack' },
       el('div', { class: 'uic-da-head' }, el('span', { class: 'uic-da-title' }, 'Quick attack'), el('div', { class: 'uic-da-hlinks' }, deadBtn, groupBtn, toggleBtn)),
-      modeSel, hintEl, bodyEl, kindsEl, overkillEl,
+      hintEl, bodyEl, kindsEl, overkillEl,
       el('div', { class: 'uic-da-drink', role: 'group', 'aria-label': 'Potions' },
         check('staminaPotion', 'Stamina Pot', 'Drinks a stamina potion when empty: uses a Large Stamina Potion (sidebar first, then inventory) when no attack is affordable, then carries on.'),
         check('hpPotion', 'HP Pot', 'Drinks an HP potion when dead: uses a Full HP Potion when you die, then carries on.')),
@@ -1813,11 +1796,7 @@ const VS = (() => {
       .uic-da-title{font-size:16px;font-weight:700;color:${T.t1}}
       .uic-da-link{appearance:none;-webkit-appearance:none;margin:0;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:${T.link};font:inherit;font-size:13px;font-weight:600;cursor:pointer}
       .uic-da-link:hover{background:${T.fill};color:${T.t1}}
-      .uic-da-seg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px;background:${T.card};border:1px solid ${T.line};border-radius:12px}
-      .uic-da-segbtn{appearance:none;-webkit-appearance:none;margin:0;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:${T.t2};font:inherit;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap;cursor:pointer;transition:background .15s,color .15s}
-      .uic-da-segbtn:hover{background:${T.fillHi};color:#fff}
-      .uic-da-segbtn.on{background:${T.active};color:${T.t1};box-shadow:inset 0 0 0 1px ${T.ctl}}
-      .uic-da-segbtn:focus-visible,.uic-da-link:focus-visible,.uic-da-control:focus-visible,.uic-da-check input:focus-visible,.uic-da .btn:focus-visible,.uic-da-pick input:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
+      .uic-da-link:focus-visible,.uic-da-control:focus-visible,.uic-da-check input:focus-visible,.uic-da .btn:focus-visible,.uic-da-pick input:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
       .uic-da-control{display:block;max-width:100%;min-width:0;height:36px;padding:0 12px;border:1px solid ${T.ctl};border-radius:8px;background:${T.fill};color:${T.t1};font:inherit;font-size:14px;box-shadow:none}
       .uic-da-control:hover{background:${T.fillHi}}
       select.uic-da-control{appearance:none;-webkit-appearance:none;padding-right:32px;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M2 4l4 4 4-4' fill='none' stroke='%23b4bde6' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");background-repeat:no-repeat;background-position:right 12px center}
@@ -1882,7 +1861,6 @@ const VS = (() => {
       @media(max-width:600px){
         .mon.uic-da-card{padding-right:104px!important}
         .uic-da-plan{width:88px;right:8px}
-        .uic-da-segbtn{padding:4px 2px;font-size:12px}
         .uic-da-drink,.uic-da-kinds.caps{grid-template-columns:minmax(0,1fr)}
         .uic-da-kind{padding-left:8px;gap:6px}
         .uic-da-kinds:not(.caps) .uic-da-kname{white-space:normal;overflow:visible;line-height:1.2;overflow-wrap:anywhere}
@@ -1902,7 +1880,7 @@ const VS = (() => {
     if (host) (hostObs = new MutationObserver(() => { cards().forEach(decorateCard); if (!kindsEl.contains(document.activeElement)) drawKinds(); refreshBar(); schedulePlans(); ensureInfo(); keepUnderLootBar(); })).observe(host, { childList: true });
     if (hasSettings) {
       let snap = '';
-      const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'mobCaps', 'mobRules', 'hideDead', 'groupKinds', 'groupOpen', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
+      const shown = () => JSON.stringify(['skill', 'hits', 'mobCaps', 'mobRules', 'hideDead', 'groupKinds', 'groupOpen', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
       snap = shown();
       VS.onChange(ID, () => { const now = shown(); if (now === snap) return; snap = now; if (!bar.contains(document.activeElement)) syncControls(); });   // another tab changed it
     }
