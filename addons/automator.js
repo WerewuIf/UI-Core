@@ -98,7 +98,7 @@ const DEFAULT_CFG = {
   fightScanMs: 300000,                 // THE scan interval: wave pages and dungeon maps follow this (Settings → Timing, in minutes). The graveyard task has its own interval in days (Tasks → Graveyard); Scan graveyard / Loot now / out of stamina work any time
   spawnLeadMs: 5000,
   mana: { enabled: true, type: 'S', threshold: 20 },     // drink a mana potion when MP <= threshold (or below the class skill's cost)
-  stam: { enabled: false, item: 'Large Stamina Potion', save: { thresholdPct: 100 } },     // item: 'Large Stamina Potion' | 'Full Stamina Potion'
+  stam: { enabled: false, item: 'Large Stamina Potion', queue: 10, save: { thresholdPct: 100 } },     // item: 'Large Stamina Potion' | 'Full Stamina Potion'; queue: how many the server Auto-Farm may drink per run. LOCKED at 10: there is no setting for it in the panel and a saved value is ignored on load (cfg.stam.queue is only there for the code; 0 = no limit)
   hp: { enabled: false, thresholdPct: 0 },                // drinks when the server says you are dead (HP 0)
   autoFarmControl: true,
   autoDuel: true,
@@ -148,7 +148,7 @@ function mergeCfg(saved) {
   const os = s.stam || {}, A = os.A || {}, B = os.B || {};
   const on = os.enabled != null ? !!os.enabled : !!(A.enabled || B.enabled);
   const item = os.item || (A.enabled ? A.item : B.enabled ? B.item : '') || DEFAULT_CFG.stam.item;
-  out.stam = { enabled: on, item: /full/i.test(item) ? 'Full Stamina Potion' : 'Large Stamina Potion', save: (() => { const sv = Object.assign({}, DEFAULT_CFG.stam.save, os.save); if (sv.enabled === false) sv.thresholdPct = 100; delete sv.enabled; return sv; })() };   // the switch is gone: it was off -> 100 (never save)
+  out.stam = { enabled: on, item: /full/i.test(item) ? 'Full Stamina Potion' : 'Large Stamina Potion', queue: DEFAULT_CFG.stam.queue, save: (() => { const sv = Object.assign({}, DEFAULT_CFG.stam.save, os.save); if (sv.enabled === false) sv.thresholdPct = 100; delete sv.enabled; return sv; })() };   // the switch is gone: it was off -> 100 (never save)
   out.hp.thresholdPct = 0;
   if (!(s.v >= 2)) {                                                  // old defaults move to the new ones, ONCE (matching on the value alone also rewrote a 30 s scan or 500 ms claim gap you chose yourself, on every reload / tab sync)
     if (out.fightScanMs === 30000) out.fightScanMs = 300000;
@@ -1225,6 +1225,8 @@ const AF = (() => {
   const raw = (url, body) => { const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 15000); return fetch(url + (body ? '' : '?_=' + Date.now()), body ? { method: 'POST', credentials: 'include', signal: ctl.signal, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' }, body } : { credentials: 'include', signal: ctl.signal }).then((r) => r.json()).catch(() => null).finally(() => clearTimeout(timer)); };
   const set = async (en) => { const j = await Act.run(() => raw('/auto_farm_actions.php', `action=toggle&enabled=${en ? 1 : 0}`)); return !!(j && j.ok); };
   const paused = () => !!(stateStore.get() || {}).afPaused;
+  let casting = 0;                                                      // > 0 while a skill quest is casting: the boss loop must not switch the player's server Auto-Farm back on between two casts
+  const castHold = (on) => { casting = Math.max(0, casting + (on ? 1 : -1)); };
   const clearPaused = () => { if (paused()) stateStore.update((s) => { s.afPaused = 0; }); };
   // Called only when damage.php / the join said "auto farm is on": the site's own reply is the check, so there is no status request per swing
   // (or per fighting stretch). true = it is off now; false = it could not be turned off (or you disabled "Pause server auto-farm").
@@ -1237,11 +1239,11 @@ const AF = (() => {
     return false;
   }
   async function resumeIfWePaused(why) {
-    if (!paused() || Farm.busy()) return;                                // (Farm puts your set-up back itself when its run is over)
+    if (!paused() || Farm.busy() || casting > 0) return;                 // (Farm puts your set-up back itself when its run is over)
     if (await set(true)) { stateStore.update((s) => { s.afPaused = 0; }); log(`▶️ resumed server Auto-Farm${why ? ' (' + why + ')' : ''}`, 'info'); }
   }
   function recover() { if (paused() && !Run.wanted()) resumeIfWePaused('recovered after reload').catch(() => {}); }
-  return { pauseIfNeeded, resumeIfWePaused, recover, paused, clearPaused };
+  return { pauseIfNeeded, resumeIfWePaused, recover, paused, clearPaused, castHold };
 })();
 
 /* ---- potions: Core.potions coordinates stamina / HP / any item across tabs and scripts ---------------------------- */
@@ -3583,6 +3585,7 @@ Object.assign(LootScan, (() => {
  * ================================================================================================================ */
 Object.assign(Farm, (() => {
   const ACT = '/auto_farm_actions.php', STAT = '/auto_farm_status.php';
+  const DRY_MS = 40000, DRY_LOOK = 15000, MAX_REARMS = 40, POT_IDS = { large: 251, full: 35 };      // dry run: no kill for DRY_MS with the bar at or under half -> look every DRY_LOOK; at most MAX_REARMS top-ups per run; POT_IDS: the site's item ids (the panel's own list wins, see learn)
   const LEVEL_LOCK = 400, MAX_STACK = 250, SIMILAR = 0.9, GAP = 180, POLL = 5000, BLIND_POLL = 20000, EXTRA = 1, UNLIMITED = 999999, DEMAND_TTL = 30 * 60000, PROBE_TTL = 10 * 60000, HELD_MARGIN = 3 * 60, WHERE_TTL = 20 * 60000;       // HELD_MARGIN (s): a kill-ahead corpse that would expire within this long no longer counts as held (the chain of quests uses them within a few minutes, so keep it short: a wide margin re-kills mobs that are about to be looted)
   const store = Core.store(ID + '-farm', { def: { snap: null, owed: false, ids: {} } });
   const idxStore = Core.store(ID + '-farm-index', { def: { fullAt: 0, where: {}, known: {} } });   // which page each mob lives on: survives a reload, so the first quest check after one is not a sweep of every page
@@ -3622,7 +3625,6 @@ Object.assign(Farm, (() => {
   /* ---- may Auto-Farm be used right now? '' = yes, else why not. Read live, so the switch and the level take effect at once ---- */
   function locked() {
     if ((cfg.tasks.farm || {}).auto === false) return 'Auto-Farm is switched off';
-    if (cfg.stam.enabled && cfg.stam.handFarm !== false) return 'stamina potions are on: a server Auto-Farm run cannot drink one when it runs dry (it just stalls at 0), so the normal attack path is used';   // cfg.stam.handFarm = false opts out
     const lv = Me.level();
     if (lv > 0 && lv < LEVEL_LOCK) return `Auto-Farm is locked below level ${LEVEL_LOCK} (you are level ${lv})`;
     return '';
@@ -3690,8 +3692,12 @@ Object.assign(Farm, (() => {
       for (const k of Object.keys(c.dataset)) if (/^(monster)?(type|template|mob)id$/i.test(k) && idOk(c.dataset[k])) put(c.dataset[k], nm);
     });
     if (n) patch({ ids });
+    const pots = Object.assign({}, stateOf().pots); let pn = 0;                // the stamina-potion priority list names each potion's item id
+    doc.querySelectorAll('#afStPriority option').forEach((o) => { const id = String(o.value || '').trim(), k = String(o.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase(); if (idOk(id) && k && pots[k] !== id) { pots[k] = id; pn++; } });
+    if (pn) patch({ pots });
     return n;
   }
+  const potId = (item) => { const k = String(item || '').trim().toLowerCase(), p = stateOf().pots || {}; return Number(p[k]) || (/full/i.test(k) ? POT_IDS.full : POT_IDS.large); };
   const typed = () => ({});                                               // (ids are learned from the site's own panel, nothing to type)
   function lookup(name) {
     const k = keyOf(name), all = {}; for (const [c, id] of Object.entries(Object.assign({}, stateOf().ids, typed()))) all[keyOf(c)] = id;   // (ids saved under an older spelling rule are re-keyed here)
@@ -3871,8 +3877,10 @@ Object.assign(Farm, (() => {
   function settingsFor(batch, killed) {
     const set = { TOTAL_MONSTERS_TO_KILL: killed + batch.total + EXTRA, AUTO_LOOT_TO_LEVEL: 0, PRC_EXP_LEFT: 80 };   // auto-loot off: the corpses are looted here (quest credit comes from the loot)
     const big = (on) => (on ? UNLIMITED : 0), item = cfg.stam.item, st = cfg.stam.enabled && !Potions.held();
+    const q = Math.floor(Number(cfg.stam.queue)), queue = (on) => (on ? (Number.isFinite(q) ? (q > 0 ? q : UNLIMITED) : 10) : 0);   // the potions the server may drink in this run (0 in Settings = no limit); when they are gone the run goes dry, see refuel
     Object.assign(set, { HP_POTIONS_MAX_TO_USE: big(cfg.hp.enabled), STAM_POT_SMALL_ITEM_MAX_TO_USE: 0, STAM_POT_ADV_ITEM_MAX_TO_USE: 0,
-      STAM_POT_HALF_ITEM_ID_MAX_TO_USE: big(st && /large/i.test(item)), STAM_POT_FULL_ITEM_ID_MAX_TO_USE: big(st && /full/i.test(item)) });
+      STAM_POT_HALF_ITEM_ID_MAX_TO_USE: queue(st && /large/i.test(item)), STAM_POT_FULL_ITEM_ID_MAX_TO_USE: queue(st && /full/i.test(item)),
+      STAM_POT_PRIORITY_ITEM_ID: st ? potId(item) : 0 });       // (the endpoint resets a field that is left out: the potion to drink first has to be named too)
     return set;
   }
   async function corpses(batch, all) {                                         // dead mobs of this batch that you damaged enough, still lootable (a stack counts as its size)
@@ -3889,7 +3897,7 @@ Object.assign(Farm, (() => {
     return { n, of: c.total, verified: c.verified, all };
   }
   async function waitFor(batch) {
-    const stallMs = 10 * 60000; let last = -1, moved = Date.now(), offSince = 0;
+    const stallMs = 10 * 60000; let last = -1, moved = Date.now(), offSince = 0, lookAt = 0, topUpAt = -1, topUps = 0;
     for (;;) {
       if (S.stop || !Tab.isMain()) return 'stopped';
       if (!wantAuto()) return 'switched';                                  // the switch went off (or the level says no): this run ends, the next one uses the attack path
@@ -3904,8 +3912,32 @@ Object.assign(Farm, (() => {
       } else if (s.net) { moved = Date.now(); continue; }                // the site could not be reached: the stall clock waits too, or the first answer after a long outage would read as a stall
       else { killed = (await corpses(batch, true)).total; if (killed >= batch.total) return 'finished'; }       // no status page (below level 400): count the corpses
       S.kills = killed; say(`${S.qtxt ? S.qtxt + ' · ' : ''}${killed}/${batch.total} kills · ${batch.targets.map((t) => t.name).join(', ')}${batch.targets.every((t) => t.defer) ? ' (ahead)' : ''}`);
-      if (killed !== last) { last = killed; moved = Date.now(); } else if (Date.now() - moved > stallMs) return 'stalled';
+      if (killed !== last) { last = killed; moved = Date.now(); }
+      else {
+        if (cfg.stam.enabled && Date.now() - moved > DRY_MS && Date.now() - lookAt > DRY_LOOK) {   // potions are on and no kill for a while: is it the stamina? (the bar at or under half: a potion would not be wasted). With potions off nothing changes: the old stall rule below
+          lookAt = Date.now(); try { await syncMe(); } catch (_) { /* */ }
+          if (stamLow()) {
+            if (killed === topUpAt || topUps >= MAX_REARMS) { log(`🌾 auto-farm: a potion was drunk but nothing was killed since (${killed} kills) — stopping the run instead of drinking more`, 'warn'); return 'dry'; }
+            const r = await refuel(batch);
+            if (r !== 'ok') return 'dry';
+            topUpAt = killed; topUps++; moved = Date.now();
+          }
+        }
+        if (Date.now() - moved > stallMs) return 'stalled';
+      }
     }
+  }
+  /* ---- a run that went dry: the potions queued for the server are used up (or it is not drinking them). The site refuses item use while its Auto-Farm is on,
+   * so: stop it, drink one by hand, queue a fresh batch and start it again. No potion to drink (none left / on hold / saved for a level-up) = 'none': the run ends and waits for the hourly tick. ---- */
+  const regenMs = () => { let secs = 60; try { secs = Core.me.secondsToTick(); } catch (_) { /* */ } return Math.max(60, secs + 5) * 1000; };
+  const stamLow = () => { if (!Me.stamKnown()) return false; const mx = Me.maxStam(); return mx > 0 ? Me.stam() <= mx * 0.5 : Me.stam() < 100; };
+  async function refuel(batch) {
+    await api('toggle', { enabled: 0 });
+    if (!(await Potions.refillStamina())) { log(`🌾 auto-farm: out of stamina (${Me.stam()}/${Me.maxStam()}) and no ${esc(cfg.stam.item)} to drink — waiting for the next regen (${fmtDur(regenMs())})`, 'warn'); return 'none'; }
+    const sv = await api('save_settings', settingsFor(batch, 0)); if (!sv.ok) { log('⚠️ auto-farm: could not queue more potions: ' + esc(sv.msg || 'no reply'), 'warn'); return 'failed'; }
+    const on = await api('toggle', { enabled: 1 }); if (!on.ok) { log('⚠️ auto-farm: could not start again: ' + esc(on.msg || 'no reply'), 'warn'); return 'failed'; }
+    log(`🌾 auto-farm: the queued potions ran out — drank one by hand and queued ${cfg.stam.queue > 0 ? cfg.stam.queue : 'no limit of'} more`, 'info');
+    return 'ok';
   }
   async function runBatch(batch) {
     const names = batch.targets.map((t) => t.name).join(' + ');
@@ -3953,7 +3985,7 @@ Object.assign(Farm, (() => {
         aheadTxt = `killed ahead ${got}/${want} (${held.map(esc).join(' + ')}), kept unlooted until the quest is accepted${short.length ? ` — SHORT: ${short.join(', ')}` : ''}`;
       } else { aheadOk = false; aheadTxt = `killed ahead: could not be counted (${held.map(esc).join(' + ')}) — the next check counts them again before anything is killed twice`; }
     }
-    log(`🌾 auto-farm ${how}: ${[actTxt, aheadTxt].filter(Boolean).join(' · ')}`, how === 'finished' && aheadOk ? 'ok' : 'warn');
+    log(`🌾 auto-farm ${how === 'dry' ? 'ran dry' : how}: ${[actTxt, aheadTxt].filter(Boolean).join(' · ')}`, how === 'finished' && aheadOk ? 'ok' : 'warn');
     return how;
   }
 
@@ -4138,7 +4170,7 @@ Object.assign(Farm, (() => {
         if (!left) left = pool;
         else served(pool.filter((i) => !left.some((l) => l.owner === i.owner && keyOf(l.name) === keyOf(i.name))));     // looted whole from the graveyard
         const batch = left.length === pool.length && left.every((x, i) => x.need === pool[i].need) ? first : left.length ? plan(left)[0] : null;
-        if (batch) { log(`🌾 auto-farm: killing ${batch.targets.map((t) => esc(t.name)).join(' + ')} — graveyard check: ${acctTxt()}`, 'info'); const how = await runBatch(batch); if (how === 'finished') served(pool.filter((i) => batch.targets.some((t) => keyOf(t.name) === keyOf(i.name)))); if (how === 'finished') S.sess.done += pool.filter((i) => batch.targets.some((t) => keyOf(t.name) === keyOf(i.name))).length; }
+        if (batch) { log(`🌾 auto-farm: killing ${batch.targets.map((t) => esc(t.name)).join(' + ')} — graveyard check: ${acctTxt()}`, 'info'); const how = await runBatch(batch); if (how === 'dry') waitFor = Math.max(waitFor, regenMs()); if (how === 'finished') served(pool.filter((i) => batch.targets.some((t) => keyOf(t.name) === keyOf(i.name)))); if (how === 'finished') S.sess.done += pool.filter((i) => batch.targets.some((t) => keyOf(t.name) === keyOf(i.name))).length; }
         else { S.sess.done += pool.length; log('🌾 auto-farm: nothing left to kill — the earlier kills cover it', 'ok', 'farm-run'); }
       }
     }
@@ -4434,7 +4466,7 @@ const Guild = (() => {
     return null;
   }
   async function castSkills(a, onCast) {                                  // the farm is held back while casts go out (a server Auto-Farm run would refuse them)
-    Farm.hold(true); try { return await castSkillsRun(a, onCast); } finally { Farm.hold(false); }
+    Farm.hold(true); AF.castHold(true); try { return await castSkillsRun(a, onCast); } finally { AF.castHold(false); Farm.hold(false); }
   }
   async function castSkillsRun(a, onCast) {
     let cls = effectiveClass(); if (!cls) { try { await detectClass(); } catch (_) { /* */ } cls = effectiveClass(); }
