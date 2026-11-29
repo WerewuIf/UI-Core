@@ -12,6 +12,9 @@
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
  *
+ *   v2.2.10 Quick attack rows: the body of a row never takes you to the battle. A living row toggles on a tap anywhere except the picture and the name's own text; a dead row
+ *           (nothing to select) used to open on any tap, now only its picture, name or View button open it. A status pill (joined / dead...) no longer counts as the name.
+ *
  *   v2.2.9  Quick attack panel tidied for two modes: the Hits / Per mob switch is two equal halves (it was still laid out for five buttons); Hits is one row
  *           (the attack and "N hits each" side by side); Per mob loses its two filler rows and the hint line shows only there. Shorter in both modes.
  *
@@ -45,7 +48,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.9", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.10", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -1508,13 +1511,19 @@ const VS = (() => {
     drawBody();
   }
 
-  // The name line is a full-width box: only a tap that lands on its text or pills (a few px of slack) counts as a tap on the name.
+  // The name line is a full-width box that also holds the status pills: only a tap that lands on the name's own TEXT (a few px of slack) counts as a tap on the name.
+  // A pill, or the empty space beside the text, is just part of the row.
   function onNameText(c, e) {
     const n = e.target.closest && e.target.closest('.uic-da-nm'); if (!n) return false;
-    const rg = document.createRange(); rg.selectNodeContents(n);
-    return [...rg.getClientRects()].some((r) => e.clientX >= r.left - 6 && e.clientX <= r.right + 6 && e.clientY >= r.top - 4 && e.clientY <= r.bottom + 4);
+    const w = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+    for (let t; (t = w.nextNode());) {
+      if (!t.nodeValue.trim() || (t.parentElement && t.parentElement.closest('.pill'))) continue;
+      const rg = document.createRange(); rg.selectNodeContents(t);
+      if ([...rg.getClientRects()].some((r) => e.clientX >= r.left - 8 && e.clientX <= r.right + 8 && e.clientY >= r.top - 6 && e.clientY <= r.bottom + 6)) return true;
+    }
+    return false;
   }
-  function setRowTitle(c) { c.title = isDead(c) ? 'Tap to open' : 'Tap to select · tap the picture or name to open'; }
+  function setRowTitle(c) { c.title = isDead(c) ? 'Tap the picture or name to open' : 'Tap to select · tap the picture or name to open'; }
   function decorateCard(c) {
     if (c.dataset.uicDa) return;
     const mid = midOf(c); if (!mid) return;
@@ -1524,7 +1533,7 @@ const VS = (() => {
     cb.addEventListener('change', () => { refreshBar(); refreshMobGroupCounts(); });
     c.insertBefore(el('label', { class: 'uic-da-pick', title: 'Select for Attack selected' }, cb), c.firstChild);
     // Tap the row = select / unselect it for Attack (works on a phone). Tap the picture or the name = open that monster (what the Fight button did). A dead row cannot
-    // be selected, so a tap anywhere on it opens it. Ctrl / Cmd / Shift + click on the picture or name selects instead of opening. The real tick box stays for the
+    // be selected, so only its picture / name (or the View button) opens it and the rest of the row does nothing. Ctrl / Cmd / Shift + click on the picture or name selects instead of opening. The real tick box stays for the
     // keyboard and screen readers (Space), but is invisible.
     cb.addEventListener('focus', () => { try { if (cb.matches(':focus-visible')) c.classList.add('uic-da-focus'); } catch (_) { /* older browser: no ring */ } });
     cb.addEventListener('blur', () => c.classList.remove('uic-da-focus'));
@@ -1535,6 +1544,7 @@ const VS = (() => {
       const openZone = !!e.target.closest('img') || onNameText(c, e);              // the picture and the name's own text / pills open the monster, not the empty space beside them
       const pick = !cb.disabled && (openZone ? (e.ctrlKey || e.metaKey || e.shiftKey) : true);
       if (pick) { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); return; }
+      if (!openZone) return;                     // a dead row has nothing to select, and its empty space must not take you to the battle either
       const go = c.querySelector('a[href*="dgmid="]'); if (go) go.click();
     });
     tidyCard(c);
