@@ -12,6 +12,11 @@
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
  *
+ *   v2.2.12 Quick attack: new Group kinds link (off by default). A kind with 3 or more living monsters folds into ONE header row (picture and HP of the strongest, "x N", how many are ticked) with the
+ *           monsters under it, highest HP first. Tap the header to tick the whole kind (some / none -> all, all -> none), the arrow to open or fold it; folded rows keep their tick. Which kinds are open is
+ *           remembered, and turning it off puts the rows back in the page's order. Rows: a tap ANYWHERE on a living row, the picture and the name included, now selects / unselects it (a picture or name tap used to
+ *           open the monster). A small arrow on the name line opens it instead (Ctrl / Cmd / Shift + click on the picture or name does too); a dead row still opens from its picture or name.
+ *
  *   v2.2.11 Quick attack: the three switches are labelled Overdamage (was "Bigger hit when HP is low"), Stamina Pot and HP Pot (were "Drink stamina potion when empty" / "Drink HP potion when dead");
  *           the old wording is now the hover text. New Hide dead / Show dead (N) link in the header: dead rows leave the list (the kind boxes still show them); remembered between visits.
  *
@@ -818,7 +823,7 @@ const VS = (() => {
     ['hits',    'Hits',     'A set number of hits on each monster.'],
     ['monster', 'Per mob',  'Each kind gets its own rule: a damage cap, EXP cap, a loot tier or item, a number of hits, or skip.'],
   ];
-  const DEFAULTS = { skill: 1, mode: 'hits', hits: 1, mobCaps: {}, mobRules: {}, hideDead: false, overkill: true, staminaPotion: false, hpPotion: false };
+  const DEFAULTS = { skill: 1, mode: 'hits', hits: 1, mobCaps: {}, mobRules: {}, hideDead: false, groupKinds: false, groupOpen: {}, overkill: true, staminaPotion: false, hpPotion: false };
   /* Not options any more: the attack is always picked the Eco way (saves stamina), there is no pause between hits, and a monster is always joined first. */
   const Core = window.Core;
   const hasSettings = VS.ok;
@@ -835,6 +840,8 @@ const VS = (() => {
         { key: 'mobCaps', type: 'json', hidden: true, default: DEFAULTS.mobCaps },
         { key: 'mobRules', type: 'json', hidden: true, default: DEFAULTS.mobRules },
         { key: 'hideDead', type: 'bool', hidden: true, default: DEFAULTS.hideDead },
+        { key: 'groupKinds', type: 'bool', hidden: true, default: DEFAULTS.groupKinds },
+        { key: 'groupOpen', type: 'json', hidden: true, default: DEFAULTS.groupOpen },
         { key: 'overkill', type: 'bool', hidden: true, default: DEFAULTS.overkill },
         { key: 'staminaPotion', type: 'bool', hidden: true, default: DEFAULTS.staminaPotion },
         { key: 'hpPotion', type: 'bool', hidden: true, default: DEFAULTS.hpPotion },
@@ -1282,7 +1289,7 @@ const VS = (() => {
   }
 
   /* -------------------------------------------------------------------- UI */
-  let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, bodyEl = null, kindsEl = null, toggleBtn = null, deadBtn = null;
+  let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, modeSel = null, bodyEl = null, kindsEl = null, toggleBtn = null, deadBtn = null, groupBtn = null, hostObs = null;
   const checks = {};
   // Which rows are unticked is remembered per page (a reload, or opening a monster and coming back, keeps it). New monsters start ticked.
   const selKey = 'uic_da_off_' + location.pathname + location.search;
@@ -1304,6 +1311,83 @@ const VS = (() => {
   }
   // Everything that can be attacked is ticked from the start: pick the stop rule and press Attack. Tick or untick a whole KIND of monster
   // in the grid, or single monsters on the map. The button always says what it will do: "Attack all 31" or "Attack 12 of 31".
+  /* Group kinds: a kind with 3 or more LIVING monsters becomes one header row (picture of the one with the most HP, "x N", how many are ticked) and the monsters sit
+     under it, highest HP first, folded away until you open the header. Tapping the header ticks / unticks the whole kind (some or none ticked -> all, all -> none),
+     the chevron opens or folds it. Folded rows keep their tick, so Attack still uses them. Dead rows are never grouped (Hide dead handles those). Turning it off puts
+     the rows back in the order the page gave them. Which kinds are open is remembered. */
+  const GROUP_MIN = 3;
+  const heads = new Map();                       // kind key -> { node, cnt, sub, chev, members }
+  let groupSig = '', grouped = false, ordSeq = 0;
+  const hpNowOf = (c) => { const h = hpOf(c); return h ? h.now : 0; };
+  const groupOpen = () => { const o = S.get('groupOpen'); return o && typeof o === 'object' ? o : {}; };
+  function foldGroups() {
+    const open = groupOpen();
+    heads.forEach((h, k) => { const o = !!open[k]; h.chev.setAttribute('aria-expanded', String(o)); h.node.classList.toggle('open', o); h.members.forEach((c) => c.classList.toggle('uic-da-gfold', !o)); });
+  }
+  function toggleGroup(k) {
+    const a = aliveOf(k), all = a.length > 0 && a.every(isTicked);
+    a.forEach((c) => { const cb = c.querySelector('.uic-da-pick input'); if (cb && !cb.disabled) cb.checked = !all; });
+    refreshBar();
+  }
+  function flipGroup(k) {
+    const o = Object.assign({}, groupOpen()); if (o[k]) delete o[k]; else o[k] = true;
+    S.set('groupOpen', o); foldGroups();
+  }
+  function makeHead(k, name, src) {
+    const cnt = el('b', { class: 'uic-da-gcount' }), sub = el('span', { class: 'uic-da-gsub' });
+    const chev = el('button', { class: 'uic-da-gchev', type: 'button', 'aria-label': 'Show or hide each ' + name, title: 'Show / hide each ' + name, onclick: (e) => { e.stopPropagation(); flipGroup(k); } }, '▾');
+    const node = el('div', { class: 'uic-da-grp', role: 'checkbox', tabindex: '0', 'aria-label': 'Every ' + name, title: 'Tap to select or unselect every ' + name, 'data-kind': k },
+      el('span', { class: 'uic-da-gbox', 'aria-hidden': 'true' }),
+      el('img', { class: 'uic-da-gimg', alt: '', src: src || null }),
+      el('span', { class: 'uic-da-gtext' }, el('span', { class: 'uic-da-gtop' }, el('span', { class: 'uic-da-gname' }, name), cnt), sub),
+      chev);
+    node.addEventListener('click', () => toggleGroup(k));
+    node.addEventListener('keydown', (e) => { if ((e.key === ' ' || e.key === 'Enter') && e.target === node) { e.preventDefault(); toggleGroup(k); } });
+    return { node, cnt, sub, chev, members: [] };
+  }
+  function paintHeads() {
+    heads.forEach((h, k) => {
+      const a = aliveOf(k), n = a.filter(isTicked).length, top = Math.max(0, ...a.map(hpNowOf));
+      const st = n === 0 ? 'none' : n === a.length ? 'all' : 'some';
+      h.node.dataset.s = st; h.node.setAttribute('aria-checked', st === 'all' ? 'true' : st === 'some' ? 'mixed' : 'false'); h.node.classList.toggle('on', n > 0);
+      h.cnt.textContent = '×' + a.length;
+      h.sub.textContent = n + '/' + a.length + ' selected' + (top ? ' · top ' + fmt(top) + ' HP' : '');
+    });
+  }
+  function clearGroupMarks() { cards().forEach((c) => c.classList.remove('uic-da-gfold', 'uic-da-gin')); }
+  function ungroup() {
+    heads.forEach((h) => h.node.remove()); heads.clear(); clearGroupMarks();
+    const all = cards();
+    if (grouped && all.length) {
+      const mk = document.createComment(''); all[0].before(mk);
+      all.slice().sort((x, y) => (+x.dataset.uicOrd || 0) - (+y.dataset.uicOrd || 0)).forEach((c) => mk.before(c)); mk.remove();
+    }
+    grouped = false; groupSig = '';
+    if (hostObs) hostObs.takeRecords();
+  }
+  function buildGroups() {
+    const by = new Map();
+    cards().forEach((c) => { if (isDead(c)) return; const k = norm(nameOf(c)); if (!by.has(k)) by.set(k, []); by.get(k).push(c); });
+    const gs = [...by].filter(([, a]) => a.length >= GROUP_MIN);
+    const sig = gs.map(([k, a]) => k + ':' + a.map(midOf).join(',')).join('|');
+    if (sig === groupSig && [...heads.values()].every((h) => h.node.isConnected)) return;      // same monsters as last time: nothing to move
+    heads.forEach((h) => h.node.remove()); heads.clear(); clearGroupMarks();
+    gs.forEach(([k, a]) => {
+      const sorted = a.slice().sort((x, y) => hpNowOf(y) - hpNowOf(x));
+      const im = sorted[0].querySelector('img'), h = makeHead(k, nameOf(sorted[0]), im && im.getAttribute('src'));
+      h.members = sorted; heads.set(k, h);
+      a[0].before(h.node);                                                                    // where the kind's first living row was
+      let at = h.node; sorted.forEach((c) => { at.after(c); c.classList.add('uic-da-gin'); at = c; });
+    });
+    groupSig = sig; grouped = true;
+    foldGroups();
+    if (hostObs) hostObs.takeRecords();                                                       // our own moves are not the page changing
+  }
+  function paintGroups() {
+    const on = !!S.get('groupKinds');
+    if (groupBtn) { groupBtn.textContent = on ? 'Ungroup kinds' : 'Group kinds'; groupBtn.setAttribute('aria-pressed', String(on)); }
+    if (on) { buildGroups(); paintHeads(); } else if (grouped || heads.size) ungroup();
+  }
   // Hide dead: dead rows leave the list (the kind chips still show them). One class on <body> does it, so a row that dies mid-run or is added later follows the same rule.
   function paintDeadBtn() {
     const hide = !!S.get('hideDead'), n = cards().filter(isDead).length;
@@ -1312,7 +1396,7 @@ const VS = (() => {
   }
   function refreshBar() {
     if (!bar) return;
-    paintDeadBtn();
+    paintDeadBtn(); paintGroups();
     const alive = cards().filter((c) => !isDead(c)), n = picked().length, total = alive.length;
     if (toggleBtn) toggleBtn.textContent = n && n === total ? 'Select none' : 'Select all';
     attackBtn.textContent = !n ? 'Select monsters' : total === 1 ? 'Attack 1 monster' : n === total ? 'Attack all ' + n : 'Attack ' + n + ' of ' + total;
@@ -1363,7 +1447,7 @@ const VS = (() => {
   // A row is opened by clicking it, so the Fight link is hidden (kept in the page: the other scripts and midOf() still read its dgmid), the empty line it
   // leaves is hidden too, and the ATK / DEF / EXP row moves up onto the same line as the HP text.
   function tidyCard(c) {
-    const fight = c.querySelector('a.btn[href*="dgmid="]') || c.querySelector('a[href*="dgmid="]');
+    const fight = c.querySelector('a.btn[href*="dgmid="]:not(.uic-da-open)') || c.querySelector('a[href*="dgmid="]:not(.uic-da-open)');
     if (fight && !fight.classList.contains('uic-da-fight')) {
       fight.classList.add('uic-da-fight');
       const w = fight.parentNode;
@@ -1519,7 +1603,7 @@ const VS = (() => {
     if (skillSel) skillSel.value = String(S.get('skill'));
     syncMode();
     ['overkill', 'staminaPotion', 'hpPotion'].forEach((k) => { if (checks[k]) checks[k].input.checked = !!S.get(k); });
-    paintDeadBtn();
+    paintDeadBtn(); paintGroups();
     drawBody();
   }
 
@@ -1535,17 +1619,17 @@ const VS = (() => {
     }
     return false;
   }
-  function setRowTitle(c) { c.title = isDead(c) ? 'Tap the picture or name to open' : 'Tap to select · tap the picture or name to open'; }
+  function setRowTitle(c) { c.title = isDead(c) ? 'Tap the picture or name to open' : 'Tap to select · the arrow ↗ opens it'; }
   function decorateCard(c) {
     if (c.dataset.uicDa) return;
     const mid = midOf(c); if (!mid) return;
-    c.dataset.uicDa = '1'; c.classList.add('uic-da-card');
+    c.dataset.uicDa = '1'; c.dataset.uicOrd = String(++ordSeq); c.classList.add('uic-da-card');
     const dead = isDead(c);
     const cb = el('input', { type: 'checkbox', title: 'Select for Attack selected', 'aria-label': 'Select ' + nameOf(c) }); cb.disabled = dead; cb.checked = !dead && !offSet.has(mid);
     cb.addEventListener('change', () => { refreshBar(); refreshMobGroupCounts(); });
     c.insertBefore(el('label', { class: 'uic-da-pick', title: 'Select for Attack selected' }, cb), c.firstChild);
-    // Tap the row = select / unselect it for Attack (works on a phone). Tap the picture or the name = open that monster (what the Fight button did). A dead row cannot
-    // be selected, so only its picture / name (or the View button) opens it and the rest of the row does nothing. Ctrl / Cmd / Shift + click on the picture or name selects instead of opening. The real tick box stays for the
+    // Tap the row = select / unselect it for Attack (works on a phone), picture and name included. The arrow on the name line (or Ctrl / Cmd / Shift + click on the picture or name) opens that monster.
+    // A dead row cannot be selected, so only its picture / name (or the View button) opens it and the rest of the row does nothing. The real tick box stays for the
     // keyboard and screen readers (Space), but is invisible.
     cb.addEventListener('focus', () => { try { if (cb.matches(':focus-visible')) c.classList.add('uic-da-focus'); } catch (_) { /* older browser: no ring */ } });
     cb.addEventListener('blur', () => c.classList.remove('uic-da-focus'));
@@ -1553,13 +1637,16 @@ const VS = (() => {
     c.addEventListener('click', (e) => {
       if (e.target.closest('a,button,input,label,select')) return;
       const sel = window.getSelection && window.getSelection(); if (sel && !sel.isCollapsed && c.contains(sel.anchorNode)) return;     // dragging to copy its text is not a click
-      const openZone = !!e.target.closest('img') || onNameText(c, e);              // the picture and the name's own text / pills open the monster, not the empty space beside them
-      const pick = !cb.disabled && (openZone ? (e.ctrlKey || e.metaKey || e.shiftKey) : true);
-      if (pick) { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); return; }
-      if (!openZone) return;                     // a dead row has nothing to select, and its empty space must not take you to the battle either
-      const go = c.querySelector('a[href*="dgmid="]'); if (go) go.click();
+      const openZone = !!e.target.closest('img') || onNameText(c, e);
+      const go = c.querySelector('a[href*="dgmid="]');
+      // A living row: a tap ANYWHERE on it, the picture and the name too, selects / unselects it. Ctrl / Cmd / Shift + click on the picture or name opens it, and so does the arrow on the name line.
+      if (!cb.disabled) { if (openZone && (e.ctrlKey || e.metaKey || e.shiftKey) && go) go.click(); else { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); } return; }
+      // A dead row has nothing to select: only its picture / name (or the View button) opens it, its empty space does nothing.
+      if (openZone && go) go.click();
     });
     tidyCard(c);
+    const fightA = c.querySelector('a.uic-da-fight'), nmBox = nameBoxOf(c);
+    if (fightA && nmBox && !c.querySelector('.uic-da-open')) nmBox.append(el('a', { class: 'uic-da-open', href: fightA.getAttribute('href'), title: 'Open this monster', 'aria-label': 'Open ' + nameOf(c) }, '↗'));
     if (dead) c.classList.add('uic-da-dead');
   }
   // UI Cleanup may build its loot bar after this panel: keep the order heading, loot bar, Quick attack, monsters.
@@ -1592,8 +1679,9 @@ const VS = (() => {
     toggleBtn = el('button', { class: 'uic-da-link', type: 'button', onclick: () => { const all = picked().length === cards().filter((c) => !isDead(c)).length; selectWhere(() => !all); } }, 'Select none');
     overkillEl = check('overkill', 'Overdamage', 'Bigger hit when HP is low: when a monster has less HP left than the cap needs, use a bigger attack so the damage still reaches the cap. Works from the damage learned for that monster.');
     deadBtn = el('button', { class: 'uic-da-link', type: 'button', title: 'Hide the dead monsters from the list (they cannot be attacked). The kind boxes still show them.', onclick: () => { S.set('hideDead', !S.get('hideDead')); paintDeadBtn(); } }, 'Hide dead');
+    groupBtn = el('button', { class: 'uic-da-link', type: 'button', title: 'Fold monsters of the same kind into one row (highest HP first). Tap the row to tick the whole kind, the arrow to open it.', onclick: () => { S.set('groupKinds', !S.get('groupKinds')); paintGroups(); } }, 'Group kinds');
     bar = el('section', { class: 'uic-da', 'aria-label': 'Quick attack' },
-      el('div', { class: 'uic-da-head' }, el('span', { class: 'uic-da-title' }, 'Quick attack'), el('div', { class: 'uic-da-hlinks' }, deadBtn, toggleBtn)),
+      el('div', { class: 'uic-da-head' }, el('span', { class: 'uic-da-title' }, 'Quick attack'), el('div', { class: 'uic-da-hlinks' }, deadBtn, groupBtn, toggleBtn)),
       modeSel, hintEl, bodyEl, kindsEl, overkillEl,
       el('div', { class: 'uic-da-drink', role: 'group', 'aria-label': 'Potions' },
         check('staminaPotion', 'Stamina Pot', 'Drinks a stamina potion when empty: uses a Large Stamina Potion (sidebar first, then inventory) when no attack is affordable, then carries on.'),
@@ -1622,9 +1710,32 @@ const VS = (() => {
       .uic-da>*{grid-column:1/-1;min-width:0}
       .uic-da-head{display:flex;align-items:center;justify-content:space-between;gap:16px}
       .uic-da-title{font-size:16px;font-weight:700;color:${T.t1}}
-      .uic-da-hlinks{display:flex;align-items:center;gap:4px}
+      .uic-da-head{flex-wrap:wrap;gap:4px 16px}
+      .uic-da-hlinks{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:0 4px}
       .uic-da-head .uic-da-link{margin:-4px -8px -4px 0}
       body.uic-da-nodead .mon.uic-da-dead{display:none!important}
+      .mon .uic-da-nm .uic-da-open{flex:none;order:3;margin-left:auto;display:inline-grid;place-items:center;min-width:30px;height:26px;padding:0 6px;border-radius:6px;font-size:14px;line-height:1;color:${T.link};text-decoration:none;background:${T.fill}}
+      .mon.uic-da-dead .uic-da-open{display:none}
+      .mon.uic-da-gfold{display:none!important}
+      .mon.uic-da-card.uic-da-gin{margin-left:12px}
+      .uic-da-grp{display:flex;align-items:center;gap:10px;min-height:60px;margin:0 0 6px;padding:8px 8px 8px 12px;background:${T.card};border:1px solid ${T.line};border-radius:10px;cursor:pointer;color:${T.t2};-webkit-tap-highlight-color:transparent;transition:border-color .12s,background .12s}
+      @media(hover:hover){.uic-da-grp:hover{background:${T.fill}}}
+      .uic-da-grp.on{border-color:${T.ring};background:rgba(138,162,255,.08)}
+      .uic-da-grp:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
+      .uic-da-grp:active{transform:scale(.99)}
+      .uic-da-gbox{flex:0 0 auto;position:relative;width:20px;height:20px;border-radius:6px;border:2px solid ${T.dim};box-sizing:border-box}
+      .uic-da-grp[data-s=some] .uic-da-gbox,.uic-da-grp[data-s=all] .uic-da-gbox{background:${T.blueMid};border-color:${T.blueMid}}
+      .uic-da-grp[data-s=all] .uic-da-gbox::after{content:'';position:absolute;left:5px;top:1px;width:5px;height:10px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+      .uic-da-grp[data-s=some] .uic-da-gbox::after{content:'';position:absolute;left:3px;right:3px;top:7px;height:2px;border-radius:1px;background:#fff}
+      .uic-da-gimg{flex:0 0 auto;width:44px;height:44px;object-fit:cover;border-radius:6px}
+      .uic-da-gtext{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
+      .uic-da-gtop{display:flex;align-items:baseline;gap:6px;min-width:0;font-weight:700;color:${T.t1}}
+      .uic-da-gname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .uic-da-gcount{flex:none;color:${T.link}}
+      .uic-da-gsub{font-size:12px;color:${T.t3};white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .uic-da-gchev{flex:0 0 auto;display:grid;place-items:center;width:40px;height:40px;margin:-4px -2px -4px 0;padding:0;background:transparent;border:0;border-radius:8px;color:${T.t2};font-size:18px;line-height:1;cursor:pointer;transition:transform .15s}
+      .uic-da-gchev:hover{background:${T.fill}}
+      .uic-da-grp.open .uic-da-gchev{transform:rotate(180deg)}
       .uic-da-hint{margin:0;font-size:13px;color:${T.t3}}
       .uic-da-body{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}
       .uic-da-body:empty{display:none}
@@ -1696,7 +1807,7 @@ const VS = (() => {
       .mon.uic-da-card{--veil:transparent;--ring:transparent;position:relative;padding-right:128px!important;cursor:pointer;box-shadow:inset 0 0 0 2px var(--ring),inset 0 0 0 999px var(--veil);transition:transform .08s ease-out;content-visibility:auto;contain-intrinsic-block-size:auto 76px}
       @media(hover:hover){.mon.uic-da-card:hover{--veil:rgba(255,255,255,.05)}.mon.uic-da-sel:hover{--veil:rgba(138,162,255,.2)}}
       .mon.uic-da-card:active{transform:scale(.99)}
-      @media(hover:hover){.mon.uic-da-card:not(.uic-da-dead) .uic-da-nm:hover{text-decoration:underline}}
+      @media(hover:hover){.mon.uic-da-card.uic-da-dead .uic-da-nm:hover{text-decoration:underline}}
       .mon.uic-da-card .statpill{transition:none}
       .mon.uic-da-sel{--ring:${T.ring};--veil:rgba(138,162,255,.14)}
       .mon.uic-da-focus{outline:2px solid ${T.focus};outline-offset:2px}
@@ -1750,10 +1861,10 @@ const VS = (() => {
     if (!build()) return;
     // Rows the page adds later (or redraws) get their controls too.
     const host = cards()[0] && cards()[0].parentNode;
-    if (host) new MutationObserver(() => { cards().forEach(decorateCard); if (!kindsEl.contains(document.activeElement)) drawKinds(); refreshBar(); schedulePlans(); ensureInfo(); keepUnderLootBar(); }).observe(host, { childList: true });
+    if (host) (hostObs = new MutationObserver(() => { cards().forEach(decorateCard); if (!kindsEl.contains(document.activeElement)) drawKinds(); refreshBar(); schedulePlans(); ensureInfo(); keepUnderLootBar(); })).observe(host, { childList: true });
     if (hasSettings) {
       let snap = '';
-      const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'mobCaps', 'mobRules', 'hideDead', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
+      const shown = () => JSON.stringify(['skill', 'mode', 'hits', 'mobCaps', 'mobRules', 'hideDead', 'groupKinds', 'groupOpen', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
       snap = shown();
       VS.onChange(ID, () => { const now = shown(); if (now === snap) return; snap = now; if (!bar.contains(document.activeElement)) syncControls(); });   // another tab changed it
     }
