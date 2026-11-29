@@ -14,7 +14,7 @@
  *
  *   v2.2.13 Quick attack: Group kinds now folds the dead of a kind in with the living (3 or more rows of one kind, dead included). One order for the whole stack: highest HP first, so the dead (0 HP) sink to the bottom.
  *           The header says how healthy the strongest one is as a % ("top 95%"); the exact HP is in the hover text. Spam clicks: a quick 2nd / 3rd click on a row or header is another tap, never a text selection, so a burst
- *           always ends on select or unselect by its click count. The small open arrow on the name line is gone (Ctrl / Cmd / Shift + click on the picture or name opens the monster). A kind with nothing alive is a greyed
+ *           always ends on select or unselect by its click count. The small open arrow on the name line is gone and the picture and the name open the battle again, as before 2.2.12 (Ctrl / Cmd / Shift + click there selects instead). A kind with nothing alive is a greyed
  *           header that only opens / folds. Rows keep following HP while you fight without the headers being rebuilt.
  *
  *   v2.2.12 Quick attack: new Group kinds link (off by default). A kind with 3 or more living monsters folds into ONE header row (picture and HP of the strongest, "x N", how many are ticked) with the
@@ -1646,7 +1646,7 @@ const VS = (() => {
     }
     return false;
   }
-  function setRowTitle(c) { c.title = isDead(c) ? 'Tap the picture or name to open' : 'Tap to select · Ctrl / Shift + click the picture or name to open'; }
+  function setRowTitle(c) { c.title = isDead(c) ? 'Tap the picture or name to open' : 'Tap to select · tap the picture or name to open'; }
   function decorateCard(c) {
     if (c.dataset.uicDa) return;
     const mid = midOf(c); if (!mid) return;
@@ -1655,9 +1655,9 @@ const VS = (() => {
     const cb = el('input', { type: 'checkbox', title: 'Select for Attack selected', 'aria-label': 'Select ' + nameOf(c) }); cb.disabled = dead; cb.checked = !dead && !offSet.has(mid);
     cb.addEventListener('change', () => { refreshBar(); refreshMobGroupCounts(); });
     c.insertBefore(el('label', { class: 'uic-da-pick', title: 'Select for Attack selected' }, cb), c.firstChild);
-    // Tap the row = select / unselect it for Attack (works on a phone), picture and name included. Ctrl / Cmd / Shift + click on the picture or name opens that monster.
-    // A dead row cannot be selected, so only its picture / name (or the View button) opens it and the rest of the row does nothing. The real tick box stays for the
-    // keyboard and screen readers (Space), but is invisible.
+    // Tap the row = select / unselect it for Attack (works on a phone). Tap the picture or the name = open that monster (what the Fight button did).
+    // A dead row cannot be selected, so only its picture / name (or the View button) opens it and the rest of the row does nothing. Ctrl / Cmd / Shift + click on the
+    // picture or name selects instead of opening. The real tick box stays for the keyboard and screen readers (Space), but is invisible.
     cb.addEventListener('focus', () => { try { if (cb.matches(':focus-visible')) c.classList.add('uic-da-focus'); } catch (_) { /* older browser: no ring */ } });
     cb.addEventListener('blur', () => c.classList.remove('uic-da-focus'));
     setRowTitle(c);
@@ -1668,11 +1668,10 @@ const VS = (() => {
       if (e.detail > 1) { if (sel && !sel.isCollapsed) sel.removeAllRanges(); }                                                                  // a quick 2nd / 3rd click is another tap, never a text selection
       else if (sel && !sel.isCollapsed && c.contains(sel.anchorNode)) return;                                                                      // dragging to copy its text is not a click
       const openZone = !!e.target.closest('img') || onNameText(c, e);
-      const go = c.querySelector('a[href*="dgmid="]');
-      // A living row: a tap ANYWHERE on it, the picture and the name too, selects / unselects it. Ctrl / Cmd / Shift + click on the picture or name opens it.
-      if (!cb.disabled) { if (openZone && (e.ctrlKey || e.metaKey || e.shiftKey) && go) go.click(); else { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); } return; }
-      // A dead row has nothing to select: only its picture / name (or the View button) opens it, its empty space does nothing.
-      if (openZone && go) go.click();
+      const pick = !cb.disabled && (openZone ? (e.ctrlKey || e.metaKey || e.shiftKey) : true);      // the body of a living row toggles; its picture / name open (Ctrl / Cmd / Shift toggles there)
+      if (pick) { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); return; }
+      if (!openZone) return;                     // a dead row has nothing to select, and its empty space must not take you to the battle either
+      const go = c.querySelector('a[href*="dgmid="]'); if (go) go.click();
     });
     tidyCard(c);
     if (dead) c.classList.add('uic-da-dead');
