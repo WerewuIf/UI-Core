@@ -12,6 +12,10 @@
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
  *
+ *   v2.2.14 Quick attack: the EXP cap is the damage the battle page says. Its "EXP Cap  20.00%  Deal ~7,000,000 dmg to hit cap." block is read for the number after "Deal" (shown as 7M); it used to take the 20 of
+ *           "20.00%" as the damage. If the "Deal" sentence is missing, that % of the monster's max HP stands in. The Ctrl / Cmd / Shift + click shortcut is gone: the picture and the name always open the
+ *           monster, a tap anywhere else on a living row selects it. Changing a kind's rule while battle pages are being read no longer leaves rows stuck on "Reading its battle page".
+ *
  *   v2.2.13 Quick attack: Group kinds now folds the dead of a kind in with the living (3 or more rows of one kind, dead included). One order for the whole stack: highest HP first, so the dead (0 HP) sink to the bottom.
  *           The header says how healthy the strongest one is as a % ("top 95%"); the exact HP is in the hover text. Spam clicks: a quick 2nd / 3rd click on a row or header is another tap, never a text selection, so a burst
  *           always ends on select or unselect by its click count. The small open arrow on the name line is gone and the picture and the name open the battle again, as before 2.2.12 (Ctrl / Cmd / Shift + click there selects instead). A kind with nothing alive is a greyed
@@ -61,7 +65,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.10", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.14", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -1119,11 +1123,19 @@ const VS = (() => {
     const doc = new DOMParser().parseFromString(text, 'text/html');
     if (!doc.querySelector('#yourStats, #yourDamageValue, #hpText, .stat-block')) return null;   // a login or error page is not a battle page
     const block = [...doc.querySelectorAll('.stat-block')].find((b) => norm((b.querySelector('.label') || {}).textContent) === 'exp cap');
+    // The block reads "EXP Cap  20.00%  Deal ~7,000,000 dmg to hit cap.": the 20.00% is a share of the monster's HP, the DAMAGE is the number after "Deal".
+    // (Reading the first number in the block used to give a cap of 20 damage.) If that sentence is missing, the share of the monster's max HP stands in for it.
+    let monsterMaxHp = Number(doc.querySelector('#yourStats')?.getAttribute('data-maxhp')) || 0, hpNow = null;
+    const hpM = /([\d,]+)\s*\/\s*([\d,]+)/.exec((doc.querySelector('#hpText') || {}).textContent || '');
+    if (hpM) { if (!monsterMaxHp) monsterMaxHp = Number(hpM[2].replace(/,/g, '')) || 0; hpNow = Number(hpM[1].replace(/,/g, '')); }
     let expCap = null;
     if (block) {
       const lab = block.querySelector('.label');
-      const m = /(\d[\d,]*)/.exec(block.textContent.replace(lab ? lab.textContent : '', ''));
-      expCap = m && Number(m[1].replace(/,/g, '')) > 0 ? Number(m[1].replace(/,/g, '')) : null;
+      const txt = String(block.textContent || '').replace(lab ? lab.textContent : '', '').replace(/\s+/g, ' ').trim();
+      const dm = /deal\s*~?\s*([\d,]+)\s*dmg/i.exec(txt), pm = /(\d+(?:\.\d+)?)\s*%/.exec(txt);
+      if (dm) expCap = Number(dm[1].replace(/,/g, '')) || null;
+      else if (pm && monsterMaxHp > 0) expCap = Math.ceil(Number(pm[1]) / 100 * monsterMaxHp) || null;
+      else if (!pm) { const m = /(\d[\d,]*)/.exec(txt); expCap = m && Number(m[1].replace(/,/g, '')) > 0 ? Number(m[1].replace(/,/g, '')) : null; }      // a bare number with no % sign: take it as damage
     }
     const dmg = (doc.querySelector('#yourDamageValue') || {}).textContent;
     let lootCap = 0;
@@ -1138,10 +1150,6 @@ const VS = (() => {
       const m = [...n.querySelectorAll('.chip')].map((x) => /dmg req:\s*([\d,]+)/i.exec(norm(x.textContent))).find(Boolean);
       loot.push({ tier, name: String((n.querySelector('.loot-name') || {}).textContent || '').replace(/\s+/g, ' ').trim(), req: m ? Number(m[1].replace(/,/g, '')) || 0 : 0 });
     });
-    // Same HP bootstrap as Cube Suite: data-maxhp first, visible current/max text as fallback.
-    let monsterMaxHp = Number(doc.querySelector('#yourStats')?.getAttribute('data-maxhp')) || 0, hpNow = null;
-    const hpM = /([\d,]+)\s*\/\s*([\d,]+)/.exec((doc.querySelector('#hpText') || {}).textContent || '');
-    if (hpM) { if (!monsterMaxHp) monsterMaxHp = Number(hpM[2].replace(/,/g, '')) || 0; hpNow = Number(hpM[1].replace(/,/g, '')); }
     return { hpNow: Number.isFinite(hpNow) ? hpNow : null, damage: dmg ? Number(String(dmg).replace(/[^\d]/g, '')) || 0 : 0, expCap, lootCap: lootCap > 0 ? lootCap : null, loot, monsterMaxHp: monsterMaxHp > 0 ? monsterMaxHp : null };
   }
 
@@ -1530,6 +1538,8 @@ const VS = (() => {
         schedulePlans(); await sleep(150);
       }
     } finally { infoBusy = false; }
+    // A rule changed while pages were being read: the loop above had already gone past those rows, so go round again until every row that needs its page has it.
+    if (!run.on && cards().some((c) => !isDead(c) && midOf(c) && needsInfo(c) && !infoCache.has(midOf(c)))) ensureInfo();
   }
 
   // The kinds grid: one cell per kind of monster that is still alive. Its box ticks / unticks every monster of that kind (a dash = some of them).
@@ -1656,8 +1666,8 @@ const VS = (() => {
     cb.addEventListener('change', () => { refreshBar(); refreshMobGroupCounts(); });
     c.insertBefore(el('label', { class: 'uic-da-pick', title: 'Select for Attack selected' }, cb), c.firstChild);
     // Tap the row = select / unselect it for Attack (works on a phone). Tap the picture or the name = open that monster (what the Fight button did).
-    // A dead row cannot be selected, so only its picture / name (or the View button) opens it and the rest of the row does nothing. Ctrl / Cmd / Shift + click on the
-    // picture or name selects instead of opening. The real tick box stays for the keyboard and screen readers (Space), but is invisible.
+    // A dead row cannot be selected, so only its picture / name (or the View button) opens it and the rest of the row does nothing. No modifier keys: the picture and
+    // name always open. The real tick box stays for the keyboard and screen readers (Space), but is invisible.
     cb.addEventListener('focus', () => { try { if (cb.matches(':focus-visible')) c.classList.add('uic-da-focus'); } catch (_) { /* older browser: no ring */ } });
     cb.addEventListener('blur', () => c.classList.remove('uic-da-focus'));
     setRowTitle(c);
@@ -1668,9 +1678,7 @@ const VS = (() => {
       if (e.detail > 1) { if (sel && !sel.isCollapsed) sel.removeAllRanges(); }                                                                  // a quick 2nd / 3rd click is another tap, never a text selection
       else if (sel && !sel.isCollapsed && c.contains(sel.anchorNode)) return;                                                                      // dragging to copy its text is not a click
       const openZone = !!e.target.closest('img') || onNameText(c, e);
-      const pick = !cb.disabled && (openZone ? (e.ctrlKey || e.metaKey || e.shiftKey) : true);      // the body of a living row toggles; its picture / name open (Ctrl / Cmd / Shift toggles there)
-      if (pick) { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); return; }
-      if (!openZone) return;                     // a dead row has nothing to select, and its empty space must not take you to the battle either
+      if (!openZone) { if (!cb.disabled) { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); } return; }      // the body of a living row toggles; a dead row's empty space does nothing
       const go = c.querySelector('a[href*="dgmid="]'); if (go) go.click();
     });
     tidyCard(c);
