@@ -3622,6 +3622,7 @@ Object.assign(Farm, (() => {
   /* ---- may Auto-Farm be used right now? '' = yes, else why not. Read live, so the switch and the level take effect at once ---- */
   function locked() {
     if ((cfg.tasks.farm || {}).auto === false) return 'Auto-Farm is switched off';
+    if (cfg.stam.enabled && cfg.stam.handFarm !== false) return 'stamina potions are on: a server Auto-Farm run cannot drink one when it runs dry (it just stalls at 0), so the normal attack path is used';   // cfg.stam.handFarm = false opts out
     const lv = Me.level();
     if (lv > 0 && lv < LEVEL_LOCK) return `Auto-Farm is locked below level ${LEVEL_LOCK} (you are level ${lv})`;
     return '';
@@ -4505,6 +4506,7 @@ const Guild = (() => {
     return !!f.src;
   }
 
+  let lastSkillWhy = '';
   async function tick() {
     const G = kinds(); if (!G.enabled) return;
     setInfo({ state: 'run', line: 'reading the quest board…' });
@@ -4538,7 +4540,7 @@ const Guild = (() => {
         };
         const r = await castSkills(a, upTo); did += r.n; const was = a.progress ? a.progress.current : 0, tot = a.progress ? a.progress.total : 0;
         if (r.n) log(`✨ skill quest “${esc(a.name)}”: ${r.n} cast${r.n === 1 ? '' : 's'}${tot ? ` · ${Math.min(tot, was + r.n)}/${tot}` : ''}`, 'ok');
-        if (r.why) { notes.push(`“${a.name}”: ${r.why}`); later(r.wait); } else return 2500;       // all casts went through: look at the board again
+        if (r.why) { notes.push(`“${a.name}”: ${r.why}`); later(r.wait); if (r.why !== lastSkillWhy) { lastSkillWhy = r.why; log(`⏸️ skill quest “${esc(a.name)}” waiting: ${esc(r.why)}`, 'warn'); } } else { lastSkillWhy = ''; return 2500; }       // all casts went through: look at the board again
       } else if (a.kind === 'kill') {
         const mob = a.meta.monsterName, c = await Farm.canFarm(mob);
         if (!c.ok) { notes.push(`“${a.name}”: ${mob} — ${c.why}`); Diag.skip('guild-not-farmable', `${mob}: ${c.why}`); later(c.locked ? 30 * MIN : 20 * MIN); continue; }
@@ -4548,8 +4550,9 @@ const Guild = (() => {
       } else { notes.push(`“${a.name}” is not something the automator can do — by hand`); Diag.skip('guild-unsupported', a.name); later(60 * MIN); }
     }
     const queuedQ = new Set();                                           // kill quests that cannot be taken yet: farm their mobs now, loot them once the quest is active
+    const skillCasting = G.skill !== false && rows.some((r) => r.active && r.kind === 'skill');   // pre-kills wait until the skill quest is done
     for (const r of rows) {
-      if (r.active || r.finishId || r.cooldown || r.kind !== 'kill' || !r.meta || !r.meta.monsterName) continue;
+      if (skillCasting || r.active || r.finishId || r.cooldown || r.kind !== 'kill' || !r.meta || !r.meta.monsterName) continue;
       const mob = r.meta.monsterName, c = await Farm.canFarm(mob);
       if (!c.ok) { Diag.skip('guild-prekill-skip', `${r.name}: ${c.why}`); continue; }
       const total = r.progress ? r.progress.total : r.meta.amountNeeded;
@@ -4562,14 +4565,11 @@ const Guild = (() => {
     const worked = working || did > 0;
     if (!rows.some((r) => r.active)) {                       // 3. no quest in progress (the guild holds one at a time): take the next one that can be done
       let noClass = false; if (G.skill !== false && rows.some((x) => x.available && x.kind === 'skill') && !effectiveClass()) { try { await detectClass(); } catch (_) { /* */ } noClass = !effectiveClass(); }
-      // skill quests come first (quick, no farming) — unless they could not be cast: with mana potions off, a quest of 20 casts needs the MP for all of them,
-      // and the guild holds ONE quest at a time, so one that cannot be finished would block the kill / collect quests behind it. Then it goes last.
-      const cs = effectiveClass() ? CLASS_SKILLS[effectiveClass()] : null; if (!Me.mpKnown) { try { await Me.refresh(0); } catch (_) { /* */ } }
-      const castable = (r) => cfg.mana.enabled || !cs || (Me.mpKnown && Me.mp >= cs.cost * Math.max(1, left(r) || SKILL_QUEST_USES));
-      const rank = (r) => (r.kind === 'skill' ? (castable(r) ? 0 : 3) : { kill: 1, collect: 2 }[r.kind]);
+      // skill quests go LAST: the guild holds ONE quest at a time, and a skill quest taken first blocked the kill / collect quest behind it
+      // (the farm then killed ahead for it, burning the stamina, and the casts never got a window). Kill and collect quests only need the farm.
+      const rank = (r) => ({ kill: 0, collect: 1, skill: 2 }[r.kind]);
       const cand = rows.filter((x) => x.available && ((x.kind === 'skill' && G.skill !== false && !noClass) || x.kind === 'kill' || (x.kind === 'collect' && G.collect !== false)))
         .sort((x, y) => rank(x) - rank(y));
-      if (cand.length > 1 && cand.some((r) => r.kind === 'skill' && rank(r) === 3)) notes.push('skill quests go last: mana potions are off and MP is too low for all the casts');
       let refused = 0;                                                   // a quest the site refuses (a requirement, a hiccup) must not hold back the others behind it: up to 3 tries
       for (const r of cand) {
         if (r.kind === 'kill') { const c = await Farm.canFarm(r.meta.monsterName); if (!c.ok) { Diag.skip('guild-skip-available', `${r.name}: ${c.why}`); continue; } }
