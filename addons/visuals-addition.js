@@ -12,6 +12,11 @@
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
  *
+ *   v2.2.13 Quick attack: Group kinds now folds the dead of a kind in with the living (3 or more rows of one kind, dead included). One order for the whole stack: highest HP first, so the dead (0 HP) sink to the bottom.
+ *           The header says how healthy the strongest one is as a % ("top 95%"); the exact HP is in the hover text. Spam clicks: a quick 2nd / 3rd click on a row or header is another tap, never a text selection, so a burst
+ *           always ends on select or unselect by its click count. The small open arrow on the name line is gone (Ctrl / Cmd / Shift + click on the picture or name opens the monster). A kind with nothing alive is a greyed
+ *           header that only opens / folds. Rows keep following HP while you fight without the headers being rebuilt.
+ *
  *   v2.2.12 Quick attack: new Group kinds link (off by default). A kind with 3 or more living monsters folds into ONE header row (picture and HP of the strongest, "x N", how many are ticked) with the
  *           monsters under it, highest HP first. Tap the header to tick the whole kind (some / none -> all, all -> none), the arrow to open or fold it; folded rows keep their tick. Which kinds are open is
  *           remembered, and turning it off puts the rows back in the page's order. Rows: a tap ANYWHERE on a living row, the picture and the name included, now selects / unselects it (a picture or name tap used to
@@ -1311,21 +1316,28 @@ const VS = (() => {
   }
   // Everything that can be attacked is ticked from the start: pick the stop rule and press Attack. Tick or untick a whole KIND of monster
   // in the grid, or single monsters on the map. The button always says what it will do: "Attack all 31" or "Attack 12 of 31".
-  /* Group kinds: a kind with 3 or more LIVING monsters becomes one header row (picture of the one with the most HP, "x N", how many are ticked) and the monsters sit
-     under it, highest HP first, folded away until you open the header. Tapping the header ticks / unticks the whole kind (some or none ticked -> all, all -> none),
-     the chevron opens or folds it. Folded rows keep their tick, so Attack still uses them. Dead rows are never grouped (Hide dead handles those). Turning it off puts
-     the rows back in the order the page gave them. Which kinds are open is remembered. */
+  /* Group kinds: a kind with 3 or more monsters (living AND dead) becomes one header row (picture of the living one with the most HP, "x N" living, how many are ticked,
+     how many are dead) and ALL its rows sit under it: highest HP first (the dead have 0 HP, so they sit at the bottom), folded away until you open the header. The header says how healthy the strongest one is, as a %. Tapping the header
+     ticks / unticks the whole kind (some or none ticked -> all, all -> none), the chevron opens or folds it. A kind with nothing alive is a greyed header: tapping it just
+     opens it. Folded rows keep their tick, so Attack still uses them. Hide dead hides the dead rows (and a header with nothing alive). Turning grouping off puts the rows
+     back in the order the page gave them. Which kinds are open is remembered. */
   const GROUP_MIN = 3;
   const heads = new Map();                       // kind key -> { node, cnt, sub, chev, members }
   let groupSig = '', grouped = false, ordSeq = 0;
   const hpNowOf = (c) => { const h = hpOf(c); return h ? h.now : 0; };
+  const hpPctOf = (c) => { const h = hpOf(c); return h && h.max > 0 ? Math.max(0, Math.min(100, h.now / h.max * 100)) : 0; };
+  const fmtPct = (p) => (p > 0 && p < 1 ? '<1' : String(Math.round(p))) + '%';
+  // One order for a whole kind, living and dead alike: most HP first. A dead monster has 0 HP, so it sinks to the bottom of the stack on its own.
+  const sortHp = (c) => (isDead(c) ? 0 : hpNowOf(c));                                       // a dead row counts as 0 HP even if its text has not caught up yet
+  const byHpDesc = (x, y) => (sortHp(y) - sortHp(x)) || ((isDead(x) ? 1 : 0) - (isDead(y) ? 1 : 0));
   const groupOpen = () => { const o = S.get('groupOpen'); return o && typeof o === 'object' ? o : {}; };
   function foldGroups() {
     const open = groupOpen();
     heads.forEach((h, k) => { const o = !!open[k]; h.chev.setAttribute('aria-expanded', String(o)); h.node.classList.toggle('open', o); h.members.forEach((c) => c.classList.toggle('uic-da-gfold', !o)); });
   }
   function toggleGroup(k) {
-    const a = aliveOf(k), all = a.length > 0 && a.every(isTicked);
+    const a = aliveOf(k); if (!a.length) { flipGroup(k); return; }                      // nothing alive to tick: the tap just opens / folds it
+    const all = a.every(isTicked);
     a.forEach((c) => { const cb = c.querySelector('.uic-da-pick input'); if (cb && !cb.disabled) cb.checked = !all; });
     refreshBar();
   }
@@ -1342,16 +1354,20 @@ const VS = (() => {
       el('span', { class: 'uic-da-gtext' }, el('span', { class: 'uic-da-gtop' }, el('span', { class: 'uic-da-gname' }, name), cnt), sub),
       chev);
     node.addEventListener('click', () => toggleGroup(k));
+    node.addEventListener('mousedown', (e) => { if (e.detail > 1) e.preventDefault(); });
     node.addEventListener('keydown', (e) => { if ((e.key === ' ' || e.key === 'Enter') && e.target === node) { e.preventDefault(); toggleGroup(k); } });
-    return { node, cnt, sub, chev, members: [] };
+    return { node, cnt, sub, chev, members: [], name };
   }
   function paintHeads() {
     heads.forEach((h, k) => {
-      const a = aliveOf(k), n = a.filter(isTicked).length, top = Math.max(0, ...a.map(hpNowOf));
-      const st = n === 0 ? 'none' : n === a.length ? 'all' : 'some';
-      h.node.dataset.s = st; h.node.setAttribute('aria-checked', st === 'all' ? 'true' : st === 'some' ? 'mixed' : 'false'); h.node.classList.toggle('on', n > 0);
-      h.cnt.textContent = '×' + a.length;
-      h.sub.textContent = n + '/' + a.length + ' selected' + (top ? ' · top ' + fmt(top) + ' HP' : '');
+      const a = aliveOf(k), n = a.filter(isTicked).length, dead = h.members.filter(isDead).length, top = Math.max(0, ...a.map(hpPctOf)), topHp = Math.max(0, ...a.map(hpNowOf));
+      const st = !a.length ? 'dead' : n === 0 ? 'none' : n === a.length ? 'all' : 'some';
+      h.node.dataset.s = st; h.node.classList.toggle('on', n > 0);
+      h.node.setAttribute('role', st === 'dead' ? 'button' : 'checkbox');                  // nothing alive to tick: it only opens / folds, so it is a button
+      if (st === 'dead') h.node.removeAttribute('aria-checked'); else h.node.setAttribute('aria-checked', st === 'all' ? 'true' : st === 'some' ? 'mixed' : 'false');
+      h.cnt.textContent = '×' + (a.length || h.members.length);
+      h.node.title = (a.length ? 'Tap to select or unselect every ' + h.name + (topHp ? ' · strongest has ' + fmt(topHp) + ' HP' : '') : h.name + ' · all dead') ;
+      h.sub.textContent = !a.length ? 'all dead' : n + '/' + a.length + ' selected' + (top ? ' · top ' + fmtPct(top) : '') + (dead ? ' · ' + dead + ' dead' : '');
     });
   }
   function clearGroupMarks() { cards().forEach((c) => c.classList.remove('uic-da-gfold', 'uic-da-gin')); }
@@ -1365,18 +1381,29 @@ const VS = (() => {
     grouped = false; groupSig = '';
     if (hostObs) hostObs.takeRecords();
   }
+  // HP moves while you fight: keep each kind's rows in HP order (headers are never rebuilt for that, so a tap on one is never lost halfway).
+  function resortGroups() {
+    let moved = false;
+    heads.forEach((h) => {
+      const sorted = h.members.slice().sort(byHpDesc);
+      if (sorted.every((c, i) => c === h.members[i])) return;
+      h.members = sorted; moved = true;
+      let at = h.node; sorted.forEach((c) => { if (at.nextElementSibling !== c) at.after(c); at = c; });
+    });
+    if (moved && hostObs) hostObs.takeRecords();
+  }
   function buildGroups() {
     const by = new Map();
-    cards().forEach((c) => { if (isDead(c)) return; const k = norm(nameOf(c)); if (!by.has(k)) by.set(k, []); by.get(k).push(c); });
+    cards().forEach((c) => { const k = norm(nameOf(c)); if (!by.has(k)) by.set(k, []); by.get(k).push(c); });
     const gs = [...by].filter(([, a]) => a.length >= GROUP_MIN);
-    const sig = gs.map(([k, a]) => k + ':' + a.map(midOf).join(',')).join('|');
-    if (sig === groupSig && [...heads.values()].every((h) => h.node.isConnected)) return;      // same monsters as last time: nothing to move
+    const sig = gs.map(([k, a]) => k + ':' + a.map((c) => midOf(c) + (isDead(c) ? 'd' : 'a')).sort().join(',')).join('|');
+    if (sig === groupSig && [...heads.values()].every((h) => h.node.isConnected)) { resortGroups(); return; }      // same monsters, same state as last time: headers stay put, rows just follow their HP
     heads.forEach((h) => h.node.remove()); heads.clear(); clearGroupMarks();
     gs.forEach(([k, a]) => {
-      const sorted = a.slice().sort((x, y) => hpNowOf(y) - hpNowOf(x));
-      const im = sorted[0].querySelector('img'), h = makeHead(k, nameOf(sorted[0]), im && im.getAttribute('src'));
+      const sorted = a.slice().sort(byHpDesc);                                                // living and dead together, highest HP first: the dead (0 HP) end up last
+      const rep = sorted[0], im = rep.querySelector('img'), h = makeHead(k, nameOf(rep), im && im.getAttribute('src'));
       h.members = sorted; heads.set(k, h);
-      a[0].before(h.node);                                                                    // where the kind's first living row was
+      a[0].before(h.node);                                                                    // where the kind's first row was
       let at = h.node; sorted.forEach((c) => { at.after(c); c.classList.add('uic-da-gin'); at = c; });
     });
     groupSig = sig; grouped = true;
@@ -1447,7 +1474,7 @@ const VS = (() => {
   // A row is opened by clicking it, so the Fight link is hidden (kept in the page: the other scripts and midOf() still read its dgmid), the empty line it
   // leaves is hidden too, and the ATK / DEF / EXP row moves up onto the same line as the HP text.
   function tidyCard(c) {
-    const fight = c.querySelector('a.btn[href*="dgmid="]:not(.uic-da-open)') || c.querySelector('a[href*="dgmid="]:not(.uic-da-open)');
+    const fight = c.querySelector('a.btn[href*="dgmid="]') || c.querySelector('a[href*="dgmid="]');
     if (fight && !fight.classList.contains('uic-da-fight')) {
       fight.classList.add('uic-da-fight');
       const w = fight.parentNode;
@@ -1619,7 +1646,7 @@ const VS = (() => {
     }
     return false;
   }
-  function setRowTitle(c) { c.title = isDead(c) ? 'Tap the picture or name to open' : 'Tap to select · the arrow ↗ opens it'; }
+  function setRowTitle(c) { c.title = isDead(c) ? 'Tap the picture or name to open' : 'Tap to select · Ctrl / Shift + click the picture or name to open'; }
   function decorateCard(c) {
     if (c.dataset.uicDa) return;
     const mid = midOf(c); if (!mid) return;
@@ -1628,25 +1655,26 @@ const VS = (() => {
     const cb = el('input', { type: 'checkbox', title: 'Select for Attack selected', 'aria-label': 'Select ' + nameOf(c) }); cb.disabled = dead; cb.checked = !dead && !offSet.has(mid);
     cb.addEventListener('change', () => { refreshBar(); refreshMobGroupCounts(); });
     c.insertBefore(el('label', { class: 'uic-da-pick', title: 'Select for Attack selected' }, cb), c.firstChild);
-    // Tap the row = select / unselect it for Attack (works on a phone), picture and name included. The arrow on the name line (or Ctrl / Cmd / Shift + click on the picture or name) opens that monster.
+    // Tap the row = select / unselect it for Attack (works on a phone), picture and name included. Ctrl / Cmd / Shift + click on the picture or name opens that monster.
     // A dead row cannot be selected, so only its picture / name (or the View button) opens it and the rest of the row does nothing. The real tick box stays for the
     // keyboard and screen readers (Space), but is invisible.
     cb.addEventListener('focus', () => { try { if (cb.matches(':focus-visible')) c.classList.add('uic-da-focus'); } catch (_) { /* older browser: no ring */ } });
     cb.addEventListener('blur', () => c.classList.remove('uic-da-focus'));
     setRowTitle(c);
+    c.addEventListener('mousedown', (e) => { if (e.detail > 1) e.preventDefault(); });                // a double / triple click must not highlight the text under it
     c.addEventListener('click', (e) => {
       if (e.target.closest('a,button,input,label,select')) return;
-      const sel = window.getSelection && window.getSelection(); if (sel && !sel.isCollapsed && c.contains(sel.anchorNode)) return;     // dragging to copy its text is not a click
+      const sel = window.getSelection && window.getSelection();
+      if (e.detail > 1) { if (sel && !sel.isCollapsed) sel.removeAllRanges(); }                                                                  // a quick 2nd / 3rd click is another tap, never a text selection
+      else if (sel && !sel.isCollapsed && c.contains(sel.anchorNode)) return;                                                                      // dragging to copy its text is not a click
       const openZone = !!e.target.closest('img') || onNameText(c, e);
       const go = c.querySelector('a[href*="dgmid="]');
-      // A living row: a tap ANYWHERE on it, the picture and the name too, selects / unselects it. Ctrl / Cmd / Shift + click on the picture or name opens it, and so does the arrow on the name line.
+      // A living row: a tap ANYWHERE on it, the picture and the name too, selects / unselects it. Ctrl / Cmd / Shift + click on the picture or name opens it.
       if (!cb.disabled) { if (openZone && (e.ctrlKey || e.metaKey || e.shiftKey) && go) go.click(); else { cb.checked = !cb.checked; refreshBar(); refreshMobGroupCounts(); } return; }
       // A dead row has nothing to select: only its picture / name (or the View button) opens it, its empty space does nothing.
       if (openZone && go) go.click();
     });
     tidyCard(c);
-    const fightA = c.querySelector('a.uic-da-fight'), nmBox = nameBoxOf(c);
-    if (fightA && nmBox && !c.querySelector('.uic-da-open')) nmBox.append(el('a', { class: 'uic-da-open', href: fightA.getAttribute('href'), title: 'Open this monster', 'aria-label': 'Open ' + nameOf(c) }, '↗'));
     if (dead) c.classList.add('uic-da-dead');
   }
   // UI Cleanup may build its loot bar after this panel: keep the order heading, loot bar, Quick attack, monsters.
@@ -1679,7 +1707,7 @@ const VS = (() => {
     toggleBtn = el('button', { class: 'uic-da-link', type: 'button', onclick: () => { const all = picked().length === cards().filter((c) => !isDead(c)).length; selectWhere(() => !all); } }, 'Select none');
     overkillEl = check('overkill', 'Overdamage', 'Bigger hit when HP is low: when a monster has less HP left than the cap needs, use a bigger attack so the damage still reaches the cap. Works from the damage learned for that monster.');
     deadBtn = el('button', { class: 'uic-da-link', type: 'button', title: 'Hide the dead monsters from the list (they cannot be attacked). The kind boxes still show them.', onclick: () => { S.set('hideDead', !S.get('hideDead')); paintDeadBtn(); } }, 'Hide dead');
-    groupBtn = el('button', { class: 'uic-da-link', type: 'button', title: 'Fold monsters of the same kind into one row (highest HP first). Tap the row to tick the whole kind, the arrow to open it.', onclick: () => { S.set('groupKinds', !S.get('groupKinds')); paintGroups(); } }, 'Group kinds');
+    groupBtn = el('button', { class: 'uic-da-link', type: 'button', title: 'Fold monsters of the same kind, dead ones too, into one row (living ones highest HP first). Tap the row to tick the whole kind, the arrow on it to open it.', onclick: () => { S.set('groupKinds', !S.get('groupKinds')); paintGroups(); } }, 'Group kinds');
     bar = el('section', { class: 'uic-da', 'aria-label': 'Quick attack' },
       el('div', { class: 'uic-da-head' }, el('span', { class: 'uic-da-title' }, 'Quick attack'), el('div', { class: 'uic-da-hlinks' }, deadBtn, groupBtn, toggleBtn)),
       modeSel, hintEl, bodyEl, kindsEl, overkillEl,
@@ -1714,8 +1742,6 @@ const VS = (() => {
       .uic-da-hlinks{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:0 4px}
       .uic-da-head .uic-da-link{margin:-4px -8px -4px 0}
       body.uic-da-nodead .mon.uic-da-dead{display:none!important}
-      .mon .uic-da-nm .uic-da-open{flex:none;order:3;margin-left:auto;display:inline-grid;place-items:center;min-width:30px;height:26px;padding:0 6px;border-radius:6px;font-size:14px;line-height:1;color:${T.link};text-decoration:none;background:${T.fill}}
-      .mon.uic-da-dead .uic-da-open{display:none}
       .mon.uic-da-gfold{display:none!important}
       .mon.uic-da-card.uic-da-gin{margin-left:12px}
       .uic-da-grp{display:flex;align-items:center;gap:10px;min-height:60px;margin:0 0 6px;padding:8px 8px 8px 12px;background:${T.card};border:1px solid ${T.line};border-radius:10px;cursor:pointer;color:${T.t2};-webkit-tap-highlight-color:transparent;transition:border-color .12s,background .12s}
@@ -1723,6 +1749,10 @@ const VS = (() => {
       .uic-da-grp.on{border-color:${T.ring};background:rgba(138,162,255,.08)}
       .uic-da-grp:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
       .uic-da-grp:active{transform:scale(.99)}
+      .uic-da-grp{-webkit-user-select:none;user-select:none}
+      .uic-da-grp[data-s=dead]{opacity:.65}
+      .uic-da-grp[data-s=dead] .uic-da-gbox{border-style:dashed;opacity:.6}
+      body.uic-da-nodead .uic-da-grp[data-s=dead]{display:none}
       .uic-da-gbox{flex:0 0 auto;position:relative;width:20px;height:20px;border-radius:6px;border:2px solid ${T.dim};box-sizing:border-box}
       .uic-da-grp[data-s=some] .uic-da-gbox,.uic-da-grp[data-s=all] .uic-da-gbox{background:${T.blueMid};border-color:${T.blueMid}}
       .uic-da-grp[data-s=all] .uic-da-gbox::after{content:'';position:absolute;left:5px;top:1px;width:5px;height:10px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
@@ -1807,6 +1837,7 @@ const VS = (() => {
       .mon.uic-da-card{--veil:transparent;--ring:transparent;position:relative;padding-right:128px!important;cursor:pointer;box-shadow:inset 0 0 0 2px var(--ring),inset 0 0 0 999px var(--veil);transition:transform .08s ease-out;content-visibility:auto;contain-intrinsic-block-size:auto 76px}
       @media(hover:hover){.mon.uic-da-card:hover{--veil:rgba(255,255,255,.05)}.mon.uic-da-sel:hover{--veil:rgba(138,162,255,.2)}}
       .mon.uic-da-card:active{transform:scale(.99)}
+      .mon.uic-da-card,.uic-da-grp{touch-action:manipulation}                                  /* no double-tap zoom, so a fast 2nd tap is a tap */
       @media(hover:hover){.mon.uic-da-card.uic-da-dead .uic-da-nm:hover{text-decoration:underline}}
       .mon.uic-da-card .statpill{transition:none}
       .mon.uic-da-sel{--ring:${T.ring};--veil:rgba(138,162,255,.14)}
