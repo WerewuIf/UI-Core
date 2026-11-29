@@ -12,6 +12,9 @@
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
  *
+ *   v2.2.16 Quick attack: the whole panel folds. The arrow beside "Quick attack" folds it to one line (how many are ticked, plus Hide dead / Group kinds / Select none); remembered between visits. A run that is
+ *           going keeps its Stop button and status on screen while folded. Overdamage, Stamina Pot and HP Pot are now three equal switches in one row (they stack on a phone); Overdamage used to be a longer row of its own.
+ *
  *   v2.2.15 Quick attack: no more Hits / Per mob switch. The panel is always Per mob: every kind has its own rule (Cap, EXP cap, Loot, Hits or Skip) from the start. The "N hits each" box and the mode setting are
  *           gone (a mode saved by an older version is ignored). The attack picker, which only a Hits rule uses, shows up only while some kind is on the Hits rule.
  *
@@ -68,7 +71,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.15", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.16", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -831,7 +834,7 @@ const VS = (() => {
   const ATTACK_DMG_KEY = 'autocube_pve_attackdmg_';
   const DMG_HISTORY_MAX = 20, OUTLIER_LOW_MULT = 0.5, OUTLIER_MULT = 1.5, KEEP_FRACTION = 0.6;
   /* Same stopping rules as Cube Suite's PvE caps (and the old Veyra auto farm): what "until damage on the monster" means. */
-  const DEFAULTS = { skill: 1, hits: 1, mobCaps: {}, mobRules: {}, hideDead: false, groupKinds: false, groupOpen: {}, overkill: true, staminaPotion: false, hpPotion: false };
+  const DEFAULTS = { skill: 1, hits: 1, mobCaps: {}, mobRules: {}, hideDead: false, folded: false, groupKinds: false, groupOpen: {}, overkill: true, staminaPotion: false, hpPotion: false };
   /* Not options any more: the attack is always picked the Eco way (saves stamina), there is no pause between hits, and a monster is always joined first. */
   const Core = window.Core;
   const hasSettings = VS.ok;
@@ -847,6 +850,7 @@ const VS = (() => {
         { key: 'mobCaps', type: 'json', hidden: true, default: DEFAULTS.mobCaps },
         { key: 'mobRules', type: 'json', hidden: true, default: DEFAULTS.mobRules },
         { key: 'hideDead', type: 'bool', hidden: true, default: DEFAULTS.hideDead },
+        { key: 'folded', type: 'bool', hidden: true, default: DEFAULTS.folded },
         { key: 'groupKinds', type: 'bool', hidden: true, default: DEFAULTS.groupKinds },
         { key: 'groupOpen', type: 'json', hidden: true, default: DEFAULTS.groupOpen },
         { key: 'overkill', type: 'bool', hidden: true, default: DEFAULTS.overkill },
@@ -1298,7 +1302,7 @@ const VS = (() => {
   }
 
   /* -------------------------------------------------------------------- UI */
-  let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, bodyEl = null, kindsEl = null, toggleBtn = null, deadBtn = null, groupBtn = null, hostObs = null;
+  let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, foldBtn = null, foldInfo = null, bodyEl = null, kindsEl = null, toggleBtn = null, deadBtn = null, groupBtn = null, hostObs = null;
   const checks = {};
   // Which rows are unticked is remembered per page (a reload, or opening a monster and coming back, keeps it). New monsters start ticked.
   const selKey = 'uic_da_off_' + location.pathname + location.search;
@@ -1313,6 +1317,7 @@ const VS = (() => {
   function paintStatus(tone) {
     if (!statusEl) return;
     statusEl.className = 'uic-da-status' + (tone ? ' ' + tone : '');
+    if (bar) bar.classList.toggle('running', !!run.on);
     if (!run.on) { statusEl.textContent = run.note; return; }
     const cur = run.cur;
     const where = cur ? cur.name + ' · ' + (cur.cap != null ? compact(cur.dealt) + ' / ' + compact(cur.cap) + ' ' + cur.label : cur.monsterMaxHp != null ? compact(cur.dealt) + ' / ' + compact(cur.monsterMaxHp) + ' mob HP' : 'no cap · hit ' + cur.n) : run.note;
@@ -1420,6 +1425,14 @@ const VS = (() => {
     if (on) { buildGroups(); paintHeads(); } else if (grouped || heads.size) ungroup();
   }
   // Hide dead: dead rows leave the list (the kind chips still show them). One class on <body> does it, so a row that dies mid-run or is added later follows the same rule.
+  // The whole panel folds to its header line (Quick attack, how many are ticked, the list links). A run that is going keeps its Stop button and status on screen.
+  function paintFold() {
+    if (!bar) return;
+    const f = !!S.get('folded');
+    bar.classList.toggle('folded', f);
+    if (foldBtn) { foldBtn.setAttribute('aria-expanded', String(!f)); foldBtn.title = f ? 'Open the Quick attack panel' : 'Fold the Quick attack panel'; }
+    if (foldInfo) foldInfo.hidden = !f;
+  }
   function paintDeadBtn() {
     const hide = !!S.get('hideDead'), n = cards().filter(isDead).length;
     document.body.classList.toggle('uic-da-nodead', hide);
@@ -1433,6 +1446,8 @@ const VS = (() => {
     attackBtn.textContent = !n ? 'Select monsters' : total === 1 ? 'Attack 1 monster' : n === total ? 'Attack all ' + n : 'Attack ' + n + ' of ' + total;
     attackBtn.disabled = run.on || n === 0;
     stopBtn.disabled = !run.on;
+    bar.classList.toggle('running', !!run.on);
+    if (foldInfo) foldInfo.textContent = '· ' + (total && n === total ? 'all ' + n : n + ' of ' + total) + ' selected';
     cards().forEach((c) => { const cb = c.querySelector('.uic-da-pick input'); c.classList.toggle('uic-da-sel', !!(cb && cb.checked && !cb.disabled)); });
     refreshMobGroupCounts(); saveSelection(); schedulePlans();
   }
@@ -1625,7 +1640,7 @@ const VS = (() => {
   function syncControls() {
     if (skillSel) skillSel.value = String(S.get('skill'));
     ['overkill', 'staminaPotion', 'hpPotion'].forEach((k) => { if (checks[k]) checks[k].input.checked = !!S.get(k); });
-    paintDeadBtn(); paintGroups();
+    paintDeadBtn(); paintGroups(); paintFold();
     drawBody();
   }
 
@@ -1688,6 +1703,9 @@ const VS = (() => {
     };
     skillSel = el('select', { class: 'uic-da-control uic-da-skill', title: 'Attack used by the kinds on the Hits rule', 'aria-label': 'Attack' }, SKILLS.map((s) => el('option', { value: String(s[0]) }, s[2] + ' · ' + s[0] + ' stamina')));
     skillSel.addEventListener('change', () => { S.set('skill', Number(skillSel.value)); schedulePlans(); });
+    foldInfo = el('span', { class: 'uic-da-foldinfo' }); foldInfo.hidden = true;
+    foldBtn = el('button', { class: 'uic-da-fold', type: 'button', 'aria-expanded': 'true', title: 'Fold the Quick attack panel', onclick: () => { S.set('folded', !S.get('folded')); paintFold(); } },
+      el('i', { class: 'uic-da-chev', 'aria-hidden': 'true' }, '▾'), el('span', { class: 'uic-da-title' }, 'Quick attack'), foldInfo);
     bodyEl = el('div', { class: 'uic-da-body' });
     hintEl = el('div', { class: 'uic-da-hint' });
     attackBtn = el('button', { class: 'btn uic-da-primary', type: 'button', onclick: () => attackMonsters(picked().map(midOf)) }, 'Attack');
@@ -1699,9 +1717,10 @@ const VS = (() => {
     deadBtn = el('button', { class: 'uic-da-link', type: 'button', title: 'Hide the dead monsters from the list (they cannot be attacked). The kind boxes still show them.', onclick: () => { S.set('hideDead', !S.get('hideDead')); paintDeadBtn(); } }, 'Hide dead');
     groupBtn = el('button', { class: 'uic-da-link', type: 'button', title: 'Fold monsters of the same kind, dead ones too, into one row (living ones highest HP first). Tap the row to tick the whole kind, the arrow on it to open it.', onclick: () => { S.set('groupKinds', !S.get('groupKinds')); paintGroups(); } }, 'Group kinds');
     bar = el('section', { class: 'uic-da', 'aria-label': 'Quick attack' },
-      el('div', { class: 'uic-da-head' }, el('span', { class: 'uic-da-title' }, 'Quick attack'), el('div', { class: 'uic-da-hlinks' }, deadBtn, groupBtn, toggleBtn)),
-      hintEl, bodyEl, kindsEl, overkillEl,
-      el('div', { class: 'uic-da-drink', role: 'group', 'aria-label': 'Potions' },
+      el('div', { class: 'uic-da-head' }, foldBtn, el('div', { class: 'uic-da-hlinks' }, deadBtn, groupBtn, toggleBtn)),
+      hintEl, bodyEl, kindsEl,
+      el('div', { class: 'uic-da-drink', role: 'group', 'aria-label': 'Options' },
+        overkillEl,
         check('staminaPotion', 'Stamina Pot', 'Drinks a stamina potion when empty: uses a Large Stamina Potion (sidebar first, then inventory) when no attack is affordable, then carries on.'),
         check('hpPotion', 'HP Pot', 'Drinks an HP potion when dead: uses a Full HP Potion when you die, then carries on.')),
       el('div', { class: 'uic-da-go' }, attackBtn, stopBtn),
@@ -1728,6 +1747,15 @@ const VS = (() => {
       .uic-da>*{grid-column:1/-1;min-width:0}
       .uic-da-head{display:flex;align-items:center;justify-content:space-between;gap:16px}
       .uic-da-title{font-size:16px;font-weight:700;color:${T.t1}}
+      .uic-da-fold{appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;gap:8px;min-height:32px;margin:0 0 0 -6px;padding:0 6px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+      .uic-da-fold:hover{background:${T.fill}}
+      .uic-da-fold:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
+      .uic-da-chev{font-style:normal;font-size:14px;line-height:1;color:${T.t3};transition:transform .15s}
+      .uic-da.folded .uic-da-chev{transform:rotate(-90deg)}
+      .uic-da-foldinfo{font-size:13px;font-weight:600;color:${T.t3}}
+      .uic-da.folded>:not(.uic-da-head){display:none}
+      .uic-da.folded.running>.uic-da-go{display:grid}
+      .uic-da.folded.running>.uic-da-status{display:block}
       .uic-da-head{flex-wrap:wrap;gap:4px 16px}
       .uic-da-hlinks{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:0 4px}
       .uic-da-head .uic-da-link{margin:-4px -8px -4px 0}
@@ -1763,7 +1791,8 @@ const VS = (() => {
       .uic-da-num{width:72px;text-align:right}
       .uic-da-unit{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;color:${T.t2}}
       /* Kind cells and potion switches share one cell shape: 36px high, 8px radius, same border. */
-      .uic-da-kinds,.uic-da-drink{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+      .uic-da-kinds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+      .uic-da-drink{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
       .uic-da-kind,.uic-da-check{display:flex;align-items:center;gap:8px;min-height:36px;margin:0;padding:3px 8px 3px 10px;min-width:0;background:${T.card};border:1px solid ${T.line};border-radius:8px;font-size:13px;color:${T.t2};cursor:pointer;transition:border-color .12s,background .12s}
       .uic-da-kind:hover,.uic-da-check:hover{background:${T.fill}}
       .uic-da-kind.on{border-color:${T.ring};color:${T.t1}}
@@ -1880,7 +1909,7 @@ const VS = (() => {
     if (host) (hostObs = new MutationObserver(() => { cards().forEach(decorateCard); if (!kindsEl.contains(document.activeElement)) drawKinds(); refreshBar(); schedulePlans(); ensureInfo(); keepUnderLootBar(); })).observe(host, { childList: true });
     if (hasSettings) {
       let snap = '';
-      const shown = () => JSON.stringify(['skill', 'hits', 'mobCaps', 'mobRules', 'hideDead', 'groupKinds', 'groupOpen', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
+      const shown = () => JSON.stringify(['skill', 'hits', 'mobCaps', 'mobRules', 'hideDead', 'folded', 'groupKinds', 'groupOpen', 'overkill', 'staminaPotion', 'hpPotion'].map((k) => S.get(k)));
       snap = shown();
       VS.onChange(ID, () => { const now = shown(); if (now === snap) return; snap = now; if (!bar.contains(document.activeElement)) syncControls(); });   // another tab changed it
     }
