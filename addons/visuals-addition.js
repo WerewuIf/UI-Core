@@ -12,6 +12,9 @@
  *   artisans-guild   blacksmith.php, legendary_forge.php, legendary_decraft.php   Craft / Legendary tabs, click-to-craft, repeat without reloads
  *   black-merchant   black_merchant.php            same look as the Merchant rework
  *
+ *   v2.2.17 Quick attack: the whole header row is the fold toggle (like the folds in Automator): tap anywhere on it. Hide dead, Group kinds and Select all / none sit on that row and just do their own job;
+ *           the little arrow turns to point down when the panel is open.
+ *
  *   v2.2.16 Quick attack: the whole panel folds. The arrow beside "Quick attack" folds it to one line (how many are ticked, plus Hide dead / Group kinds / Select none); remembered between visits. A run that is
  *           going keeps its Stop button and status on screen while folded. Overdamage, Stamina Pot and HP Pot are now three equal switches in one row (they stack on a phone); Overdamage used to be a longer row of its own.
  *
@@ -71,7 +74,7 @@
  * Quick attack has NO entry in Options besides its switch: all of its settings live in the panel on the map, in one place.
  * On an older Core everything still runs; the options are just not grouped (and lists reorder with the keys only).
  *
- * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.16", "url": "addons/visuals-addition.js", "button": false }
+ * addons.json:  { "id": "visuals-addition", "name": "Visuals", "version": "2.2.17", "url": "addons/visuals-addition.js", "button": false }
  *   (no "match": the sidebar module needs every page; the other modules check their own page.)
  *
  * Your saved Sidebar / Pets / Dungeon Attack options from the old separate ids are copied across once, only where you
@@ -1302,7 +1305,7 @@ const VS = (() => {
   }
 
   /* -------------------------------------------------------------------- UI */
-  let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, foldBtn = null, foldInfo = null, bodyEl = null, kindsEl = null, toggleBtn = null, deadBtn = null, groupBtn = null, hostObs = null;
+  let bar = null, overkillEl = null, hintEl = null, statusEl = null, attackBtn = null, stopBtn = null, skillSel = null, foldBtn = null, foldInfo = null, headEl = null, bodyEl = null, kindsEl = null, toggleBtn = null, deadBtn = null, groupBtn = null, hostObs = null;
   const checks = {};
   // Which rows are unticked is remembered per page (a reload, or opening a monster and coming back, keeps it). New monsters start ticked.
   const selKey = 'uic_da_off_' + location.pathname + location.search;
@@ -1704,8 +1707,8 @@ const VS = (() => {
     skillSel = el('select', { class: 'uic-da-control uic-da-skill', title: 'Attack used by the kinds on the Hits rule', 'aria-label': 'Attack' }, SKILLS.map((s) => el('option', { value: String(s[0]) }, s[2] + ' · ' + s[0] + ' stamina')));
     skillSel.addEventListener('change', () => { S.set('skill', Number(skillSel.value)); schedulePlans(); });
     foldInfo = el('span', { class: 'uic-da-foldinfo' }); foldInfo.hidden = true;
-    foldBtn = el('button', { class: 'uic-da-fold', type: 'button', 'aria-expanded': 'true', title: 'Fold the Quick attack panel', onclick: () => { S.set('folded', !S.get('folded')); paintFold(); } },
-      el('i', { class: 'uic-da-chev', 'aria-hidden': 'true' }, '▾'), el('span', { class: 'uic-da-title' }, 'Quick attack'), foldInfo);
+    foldBtn = el('button', { class: 'uic-da-fold', type: 'button', 'aria-expanded': 'true', title: 'Fold the Quick attack panel' },
+      el('i', { class: 'uic-da-chev', 'aria-hidden': 'true' }, '▸'), el('span', { class: 'uic-da-title' }, 'Quick attack'), foldInfo);
     bodyEl = el('div', { class: 'uic-da-body' });
     hintEl = el('div', { class: 'uic-da-hint' });
     attackBtn = el('button', { class: 'btn uic-da-primary', type: 'button', onclick: () => attackMonsters(picked().map(midOf)) }, 'Attack');
@@ -1716,8 +1719,12 @@ const VS = (() => {
     overkillEl = check('overkill', 'Overdamage', 'Bigger hit when HP is low: when a monster has less HP left than the cap needs, use a bigger attack so the damage still reaches the cap. Works from the damage learned for that monster.');
     deadBtn = el('button', { class: 'uic-da-link', type: 'button', title: 'Hide the dead monsters from the list (they cannot be attacked). The kind boxes still show them.', onclick: () => { S.set('hideDead', !S.get('hideDead')); paintDeadBtn(); } }, 'Hide dead');
     groupBtn = el('button', { class: 'uic-da-link', type: 'button', title: 'Fold monsters of the same kind, dead ones too, into one row (living ones highest HP first). Tap the row to tick the whole kind, the arrow on it to open it.', onclick: () => { S.set('groupKinds', !S.get('groupKinds')); paintGroups(); } }, 'Group kinds');
+    // The whole header row folds / opens the panel (like the folds in Automator); the links on it (Hide dead, Group kinds, Select all) do their own job and leave the fold alone.
+    // The button inside is the keyboard stop: Enter / Space on it clicks it, and that click reaches the row like any other.
+    headEl = el('div', { class: 'uic-da-head' }, foldBtn, el('div', { class: 'uic-da-hlinks' }, deadBtn, groupBtn, toggleBtn));
+    headEl.addEventListener('click', (e) => { if (e.target.closest('.uic-da-hlinks .uic-da-link')) return; S.set('folded', !S.get('folded')); paintFold(); });
     bar = el('section', { class: 'uic-da', 'aria-label': 'Quick attack' },
-      el('div', { class: 'uic-da-head' }, foldBtn, el('div', { class: 'uic-da-hlinks' }, deadBtn, groupBtn, toggleBtn)),
+      headEl,
       hintEl, bodyEl, kindsEl,
       el('div', { class: 'uic-da-drink', role: 'group', 'aria-label': 'Options' },
         overkillEl,
@@ -1747,18 +1754,19 @@ const VS = (() => {
       .uic-da>*{grid-column:1/-1;min-width:0}
       .uic-da-head{display:flex;align-items:center;justify-content:space-between;gap:16px}
       .uic-da-title{font-size:16px;font-weight:700;color:${T.t1}}
-      .uic-da-fold{appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;gap:8px;min-height:32px;margin:0 0 0 -6px;padding:0 6px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
-      .uic-da-fold:hover{background:${T.fill}}
-      .uic-da-fold:focus-visible{outline:2px solid ${T.focus};outline-offset:2px}
-      .uic-da-chev{font-style:normal;font-size:14px;line-height:1;color:${T.t3};transition:transform .15s}
-      .uic-da.folded .uic-da-chev{transform:rotate(-90deg)}
+      .uic-da-head{padding:2px 4px 2px 8px;border-radius:8px;cursor:pointer;-webkit-user-select:none;user-select:none;transition:background .15s}
+      @media(hover:hover){.uic-da-head:hover{background:${T.fill}}}
+      .uic-da-fold{appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;gap:8px;min-height:32px;margin:0;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+      .uic-da-fold:focus-visible{outline:2px solid ${T.focus};outline-offset:4px;border-radius:4px}
+      .uic-da-chev{font-style:normal;font-size:11px;line-height:1;width:10px;color:${T.t3};transition:transform .15s}
+      .uic-da:not(.folded) .uic-da-chev{transform:rotate(90deg)}
       .uic-da-foldinfo{font-size:13px;font-weight:600;color:${T.t3}}
       .uic-da.folded>:not(.uic-da-head){display:none}
       .uic-da.folded.running>.uic-da-go{display:grid}
       .uic-da.folded.running>.uic-da-status{display:block}
       .uic-da-head{flex-wrap:wrap;gap:4px 16px}
       .uic-da-hlinks{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:0 4px}
-      .uic-da-head .uic-da-link{margin:-4px -8px -4px 0}
+      .uic-da-head .uic-da-link{margin:0}
       body.uic-da-nodead .mon.uic-da-dead{display:none!important}
       .mon.uic-da-gfold{display:none!important}
       .mon.uic-da-card.uic-da-gin{margin-left:12px}
