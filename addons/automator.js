@@ -5886,10 +5886,23 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   const saSlot = (m) => m.offsetMin ? '+' + m.offsetMin + ' min' : fmtClock(m.hour * 60 + m.minute);   // Cube Suite 3.9+: minutes after the Cube opened; older: the clock time
   const saTally = (v) => { let fought = 0, total = 0, missed = 0; v.sa.forEach((n) => n.matches.forEach((m) => { total++; if (m.state === 'fought') fought++; if (m.state === 'missed') missed++; })); return { fought, total, missed }; };
   const saNext = (v) => { for (const n of v.sa) { const m = n.matches.find((x) => x.state === 'live' || x.state === 'overdue' || x.state === 'upcoming'); if (m) return { node: n.node, m }; } return null; };
+  // The last CLOSED Cube and what is still lootable in it (rows of the last graveyard scan; the memo knows the id when no corpse is left): { id, n, exp } or null.
+  // A closed Cube is not "active", but it is not nothing: its corpses are what the next level-up takes first (Loot.levelUpFirst).
+  const cubeClosedInfo = () => {
+    try {
+      const rows = ((Loot.state && Loot.state.rows) || []).filter((r) => r.kind === 'dungeon' && r.dtype === 'crucible' && r.closed && r.needsLoot !== false);
+      const lm = CubeMemo.get(), memoId = lm && lm.ended && lm.instanceId ? String(lm.instanceId) : '';
+      const rowId = rows.length ? String(rows.reduce((m, r) => Math.max(m, Number(r.instanceId) || 0), 0) || '') : '';
+      const id = rowId || memoId; if (!id) return null;
+      return { id, n: rows.length, exp: rows.reduce((n, r) => n + (r.est > 0 ? r.est : 0), 0) };
+    } catch (_) { return null; }
+  };
+  const closedCubeText = (k) => k ? `last Cube #${k.id} closed${k.n ? ` · ${k.n} corpse${k.n === 1 ? '' : 's'} to loot${k.exp ? ' (' + fmtNum(k.exp) + ' EXP)' : ''}` : ''}` : '';
   const cubeStatusBits = (c, full) => {
     if (!c) return ['Cube Suite is not loaded on this page'];
     if (!c.running) { const b = [c.background ? 'not read yet' : 'not running']; if (cfg.cubeFast.enabled) b.push(CubeFast.line().replace(/^Next/, 'next')); return b; }   // no heartbeat from its engine (never ran, or silent for 5 min): nothing it says is current
     const v = c.view, bits = [c.instanceId ? '#' + c.instanceId : 'no active Cube', c.mode === 'fast' ? 'Fast Run' : 'Normal'];
+    if (!c.instanceId) { const t = closedCubeText(cubeClosedInfo()); if (t) bits.splice(1, 0, t); }
     if (!c.master) bits.push('automation paused');
     if (full) { if (v) { const t = saTally(v); bits.push('PvP ' + v.pvp.joined + '/' + v.pvp.cap, 'SA ' + t.fought + '/' + t.total); } else if (c.instanceId) bits.push('PvP and SA not read'); }
     if (cubeEngine(c) && !cubeDriven()) bits.unshift('running on its own');            // Cube Suite works (Cube page, or left on) but the Automator is not the one running it
@@ -5958,7 +5971,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     if (v) out.push(...cubePanels(c, v));
     else if (!c.running) { const lm = CubeMemo.get(), lastNote = lm && lm.ended && lm.instanceId ? ' Last Cube: #' + lm.instanceId + '.' : ''; out.push(note((c.background ? 'Cube Suite has not read the page yet. It reports once its engine has looped.' : 'Cube Suite is not running on this page. It runs on the Cube page, or on any page while Cube is on in Tasks and the Automator is started.') + lastNote)); }
     else if (c.instanceId && !('view' in c)) out.push(note('This Cube Suite is too old to report PvP and Shadow army (needs 3.6.5+). Reload so the new version loads.'));   // no `view` key at all = an older Cube Suite: it will never report them
-    else out.push(note(c.instanceId ? 'PvP and Shadow army are not read yet: Cube Suite reports them on its next loop.' : 'No active Cube. PvP and Shadow army show here while a Cube is open and Cube Suite runs.'));
+    else out.push(note(c.instanceId ? 'PvP and Shadow army are not read yet: Cube Suite reports them on its next loop.' : 'No active Cube.' + (cubeClosedInfo() ? ' Last Cube: #' + cubeClosedInfo().id + ' (closed)' + (cubeClosedInfo().n ? ', ' + cubeClosedInfo().n + ' corpse' + (cubeClosedInfo().n === 1 ? '' : 's') + ' still lootable' + (cubeClosedInfo().exp ? ' (' + fmtNum(cubeClosedInfo().exp) + ' EXP)' : '') + ': they are the first the next level-up takes.' : '.') : '') + ' PvP and Shadow army show here while a Cube is open and Cube Suite runs.'));
     return out;
   }
   const cubeSchedOn = (x) => { cfg.cubeFast.enabled = !!x; };                         // the schedule only: no command goes to Cube Suite until the Fast Run itself starts
