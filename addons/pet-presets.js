@@ -1893,6 +1893,22 @@
       .pp-btn-cancel{ background:linear-gradient(135deg,#a8283a,#e74c3c); }
       .pp-btn:disabled{ opacity:.5; cursor:not-allowed; }
 
+
+      .pp-current { padding:12px 14px; margin-bottom:14px; border-radius:16px;
+        background:linear-gradient(180deg,#1b2848,#121b33); border:1px solid rgba(110,168,255,.45);
+        box-shadow:0 10px 24px rgba(0,0,0,.4), inset 0 0 0 1px rgba(110,168,255,.10); }
+      .pp-current-head { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+      .pp-current-badge { font-size:10px; font-weight:800; letter-spacing:.06em; text-transform:uppercase;
+        color:#cfe0ff; background:rgba(110,168,255,.18); border:1px solid rgba(110,168,255,.5);
+        border-radius:999px; padding:2px 9px; }
+      .pp-current-sub { font-size:12px; color:#9caad0; }
+      .pp-current-line { display:flex; gap:10px; align-items:flex-start; padding:7px 0; border-top:1px solid rgba(255,255,255,.06); }
+      .pp-current-label { flex:0 0 100px; font-size:12px; font-weight:700; color:#9caad0; padding-top:5px; }
+      .pp-current-line.active .pp-current-label { color:#8ee6a8; }
+      .pp-current-icons { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+      .pp-current-icons img { width:28px; height:28px; border-radius:7px; object-fit:cover;
+        border:1px solid rgba(255,255,255,.10); background:#0d1322; }
+      .pp-current-none { font-size:12px; color:#7d8bb0; padding-top:5px; }
       .pp-row{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px;
         background:#11192d; border:1px solid rgba(255,255,255,.06); border-radius:14px; margin-bottom:10px; flex-wrap:wrap; }
       .pp-row-name{ font-weight:800; }
@@ -2162,9 +2178,47 @@
     return n;
   }
 
+  // ---------- "Current" card: the pets on each team right now ----------
+  let currentRun = 0;
+  async function renderCurrentCard(force) {
+    const box = document.getElementById('ppCurrent');
+    if (!box) return;
+    const run = ++currentRun;
+    const card = document.createElement('div');
+    card.className = 'pp-current';
+    card.innerHTML = '<div class="pp-current-head"><span class="pp-current-badge">Current</span><span class="pp-current-sub">pets on your teams right now</span></div>';
+    if (!box.firstChild) box.appendChild(card.cloneNode(true));
+    const lives = await mapLimit(TEAM_KEYS, 3, (t) => readLiveTeam(t, !!force).catch(() => null));
+    if (run !== currentRun) return;
+    TEAM_KEYS.forEach((t, i) => {
+      const line = document.createElement('div');
+      line.className = 'pp-current-line' + (isPetsPage() && getUrlTeam() === t ? ' active' : '');
+      const label = document.createElement('div');
+      label.className = 'pp-current-label';
+      label.textContent = TEAM_LABELS[t];
+      line.appendChild(label);
+      const holder = document.createElement('div');
+      holder.className = 'pp-current-icons';
+      const live = lives[i];
+      const pets = live ? SLOT_IDS.map((s) => live.slots[s]).filter(Boolean) : [];
+      if (!live) holder.innerHTML = '<span class="pp-current-none">Could not load.</span>';
+      else if (!pets.length) holder.innerHTML = '<span class="pp-current-none">No pets on this team.</span>';
+      else pets.forEach((p) => {
+        const img = document.createElement('img');
+        img.src = p.image;
+        img.title = p.name + (p.level ? ' \u2014 Lv ' + p.level : '') + (p.stars ? ' \u2014 ' + p.stars + '\u2605' : '');
+        holder.appendChild(img);
+      });
+      line.appendChild(holder);
+      card.appendChild(line);
+    });
+    box.replaceChildren(card);
+  }
+
   function renderPresetList(force) {
     const wrap = document.getElementById('ppList');
     if (!wrap) return;
+    renderCurrentCard(force);
     const presets = loadPresets();
     if (!presets.length) {
       wrap.innerHTML = '<div class="pp-empty-state">No presets yet. Capture a team you already have set up, or start one from scratch.</div>';
@@ -3452,6 +3506,7 @@ function openLinkChooser(mainInvId, level, info) {
             <h3 class="pp-modal-title">Pet Team Presets</h3>
             <button type="button" class="pp-close-btn" data-pp-close="ppModal">&times;</button>
           </div>
+          <div id="ppCurrent"></div>
           <div id="ppList"></div>
           <div class="pp-footer">
             <button type="button" class="pp-btn pp-btn-soft" id="ppRefreshBtn" title="Re-read your current teams">⟳ Refresh</button>
