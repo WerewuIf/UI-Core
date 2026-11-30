@@ -369,10 +369,8 @@ const __ucOn = (id) => { try { return !(Core && Core.settings && Core.settings.m
       .gd-dungeon-row .actions .btn { padding: 5px 10px !important; font-size: 12px !important; }
       .gd-dungeon-empty { font-size: 13px; color: #8a90ad; padding: 10px 0; }
 
-      /* --- guild trophies: one compact chip strip instead of big inline-styled cards.
-         flex-basis:100% gives it its own full-width row inside the page's .row so the
-         chips lay out left to right rather than stacking in a narrow third-width column. --- */
-      .gd-trophy-panel { flex: 1 1 100% !important; padding: 10px 14px !important; margin: 12px 0 !important; }
+      /* --- guild trophies: a compact chip strip, moved out of the dungeons / chat / territories row to sit under it --- */
+      .gd-trophy-panel { padding: 10px 14px !important; }
       .gd-trophy-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
       .gd-trophy-title { font-size: 14px; font-weight: 800; color: #FFD369; }
       .gd-trophy-count { font-size: 11px; color: #8a90ad; }
@@ -384,12 +382,6 @@ const __ucOn = (id) => { try { return !(Core && Core.settings && Core.settings.m
       }
       .gd-trophy .gd-t-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
       .gd-trophy .gd-t-date { flex: 0 0 auto; font-size: 10px; color: #8a90ad; font-variant-numeric: tabular-nums; }
-      .gd-trophy-list.gd-collapsed .gd-trophy:nth-child(n+7) { display: none; }
-      .gd-trophy-more {
-        background: none; border: 1px dashed #443d30; border-radius: 999px; cursor: pointer;
-        padding: 3px 10px; font-size: 11px; color: #cdd4ff;
-      }
-      .gd-trophy-more:hover { background: #171923; }
 
       /* --- chat feed tightened --- */
       #guildChatPreview .msg { padding: 4px 0 !important; gap: 8px !important; display: flex; }
@@ -657,12 +649,10 @@ const __ucOn = (id) => { try { return !(Core && Core.settings && Core.settings.m
   }
 
   // ---------- guild trophies ----------
-  // The server renders each trophy as an inline-styled card (24px Georgia heading, 12/16px padded
-  // inline-blocks), which is far taller than anything else on the page. Rebuilt as a chip strip:
-  // newest first (server order), the first GD_TROPHY_VISIBLE shown, the rest behind a "+N more" toggle.
-  // Selector is the panel's own class (.guild-trophy-panel), not its heading, so a reworded title can't break it.
-  const GD_TROPHY_VISIBLE = 6; // keep in step with the nth-child(n+7) rule in injectStyles()
-
+  // The server renders each trophy as an inline-styled card (24px Georgia heading, 12/16px padded inline-blocks) in the
+  // middle of the dungeons / chat / territories row, which is far taller than anything else on the page. Rebuilt as a
+  // chip strip showing EVERY trophy (server order, newest first), and moved out of that row to sit under it, so the row
+  // keeps its own layout. Selector is the panel's own class (.guild-trophy-panel), not its heading.
   function trophyDateLabel(raw) {
     const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw || '');
     if (!m) return raw || '';
@@ -678,7 +668,7 @@ const __ucOn = (id) => { try { return !(Core && Core.settings && Core.settings.m
       name: (a.querySelector('strong')?.textContent || '').trim(),
       date: (a.querySelector('small')?.textContent || '').trim()
     })).filter(t => t.name);
-    if (!items.length) return; // empty / unexpected markup: leave the server's version alone
+    if (!items.length) return; // empty / unexpected markup: leave the server's version where it is
 
     clearInlineStyle(panel);
     panel.classList.add('gd-trophy-panel');
@@ -714,19 +704,9 @@ const __ucOn = (id) => { try { return !(Core && Core.settings && Core.settings.m
 
     panel.replaceChildren(head, list);
 
-    if (items.length > GD_TROPHY_VISIBLE) {
-      const extra = items.length - GD_TROPHY_VISIBLE;
-      list.classList.add('gd-collapsed');
-      const more = document.createElement('button');
-      more.type = 'button';
-      more.className = 'gd-trophy-more';
-      more.textContent = `+${extra} more`;
-      more.addEventListener('click', () => {
-        const collapsed = list.classList.toggle('gd-collapsed');
-        more.textContent = collapsed ? `+${extra} more` : 'Show less';
-      });
-      list.appendChild(more);
-    }
+    // Out of the flex row (dungeons, chat, territories) and under it: the last thing on the page.
+    const row = panel.closest('.row');
+    if (row && row.parentElement) row.after(panel);
   }
 
   // ---------- dispatch ----------
