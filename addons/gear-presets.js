@@ -648,21 +648,28 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
       .gp-btn:disabled{ opacity:.5; cursor:not-allowed; }
 
 
-      .gp-current { padding:12px 14px; margin-bottom:14px; border-radius:16px;
+      .gp-current { padding:9px 10px 10px; margin-bottom:12px; border-radius:16px;
         background:linear-gradient(180deg,#1b2848,#121b33); border:1px solid rgba(110,168,255,.45);
         box-shadow:0 10px 24px rgba(0,0,0,.4), inset 0 0 0 1px rgba(110,168,255,.10); }
-      .gp-current-head { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+      .gp-current-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
       .gp-current-badge { font-size:10px; font-weight:800; letter-spacing:.06em; text-transform:uppercase;
         color:#cfe0ff; background:rgba(110,168,255,.18); border:1px solid rgba(110,168,255,.5);
         border-radius:999px; padding:2px 9px; }
       .gp-current-sub { font-size:12px; color:#9caad0; }
-      .gp-current-line { display:flex; gap:10px; align-items:flex-start; padding:7px 0; border-top:1px solid rgba(255,255,255,.06); }
-      .gp-current-label { flex:0 0 100px; font-size:12px; font-weight:700; color:#9caad0; padding-top:5px; }
-      .gp-current-line.active .gp-current-label { color:#8ee6a8; }
-      .gp-current-icons { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
-      .gp-current-icons img { width:28px; height:28px; border-radius:7px; object-fit:cover;
+      .gp-current-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; }
+      .gp-current-tile { min-width:0; padding:7px 8px 8px; border-radius:12px; background:rgba(8,12,24,.45);
+        border:1px solid rgba(255,255,255,.06); }
+      .gp-current-tile.active { border-color:rgba(46,204,113,.45); }
+      .gp-current-th { display:flex; align-items:center; gap:6px; margin-bottom:6px; min-height:22px; }
+      .gp-current-label { flex:1 1 auto; min-width:0; font-size:12px; font-weight:700; color:#cfd8f7;
+        white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .gp-current-tile.active .gp-current-label { color:#8ee6a8; }
+      .gp-current-count { font-size:11px; color:#9caad0; }
+      .gp-current-icons { display:flex; flex-wrap:wrap; gap:3px 8px; align-items:center; }
+      .gp-current-grp { display:inline-flex; gap:2px; }
+      .gp-current-icons img { width:26px; height:26px; border-radius:6px; object-fit:cover;
         border:1px solid rgba(255,255,255,.10); background:#0d1322; }
-      .gp-current-none { font-size:12px; color:#7d8bb0; padding-top:5px; }
+      .gp-current-none { font-size:12px; color:#7d8bb0; }
       .gp-row{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px;
         background:#11192d; border:1px solid rgba(255,255,255,.06); border-radius:14px; margin-bottom:10px; flex-wrap:wrap; }
       .gp-row-name{ font-weight:800; }
@@ -842,17 +849,18 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
       try { return scanEquippedSnapshot(await getContextDoc(k, force)); } catch (_) { return null; }
     }));
     if (run !== currentRun) return;
+    const grid = document.createElement('div');
+    grid.className = 'gp-current-grid';
     SET_KEYS.forEach((k, i) => {
-      const line = document.createElement('div');
-      line.className = 'gp-current-line' + (isInventoryPage() && getUrlSet() === k ? ' active' : '');
-      const label = document.createElement('div');
-      label.className = 'gp-current-label';
-      label.textContent = SET_LABELS[k];
-      line.appendChild(label);
-      const holder = document.createElement('div');
-      holder.className = 'gp-current-icons';
+      const tile = document.createElement('div');
+      tile.className = 'gp-current-tile' + (isInventoryPage() && getUrlSet() === k ? ' active' : '');
       const snap = snaps[i];
       const items = snap ? Object.values(snap) : [];
+      const head = document.createElement('div');
+      head.className = 'gp-current-th';
+      head.innerHTML = '<span class="gp-current-label">' + escapeHtml(SET_LABELS[k]) + '</span><span class="gp-current-count">' + (items.length || '') + '</span>';
+      const holder = document.createElement('div');
+      holder.className = 'gp-current-icons';
       if (!snap) holder.innerHTML = '<span class="gp-current-none">Could not load.</span>';
       else if (!items.length) holder.innerHTML = '<span class="gp-current-none">Nothing equipped.</span>';
       else items.forEach((it) => {
@@ -860,9 +868,10 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
         img.src = it.image; img.title = it.name;
         holder.appendChild(img);
       });
-      line.appendChild(holder);
-      card.appendChild(line);
+      tile.append(head, holder);
+      grid.appendChild(tile);
     });
+    card.appendChild(grid);
     box.replaceChildren(card);
   }
 
