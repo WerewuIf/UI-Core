@@ -486,23 +486,9 @@
   // Restoring makes ONE quickset match the preset. It is a plan first and changes second, so a preset that can't be read can never
   // leave a quickset empty:
   //   - a preset that resolves to nothing changes nothing;
-  //   - a preset that is only partly readable asks first (and an API call, which can't ask, refuses);
-  //   - the layout being replaced is saved as a "Before restore" preset, so any restore can be walked back.
+  //   - a preset that is only partly readable asks first (and an API call, which can't ask, refuses).
+  // Restore never writes to the saved presets: it only changes the quickset.
   // opts: { target: 'pve'|'attack'|'defense', silent: API call (never asks, refuses on doubt), confirmed: the user already picked the quickset }
-  const BACKUP_PREFIX = '\u21b6 Before restore';
-  function saveBackup(build, snap) {
-    const items = snapToItems(snap);
-    if (!items.length) return null;
-    const d = new Date(), pad = (n) => (n < 10 ? '0' : '') + n;
-    const list = loadPresets();
-    list.push({ id: makePresetId(), name: BACKUP_PREFIX + ' \u00b7 ' + BUILD_LABEL[build] + ' \u00b7 ' + pad(d.getHours()) + ':' + pad(d.getMinutes()),
-      build, items, backup: true, updatedAt: Date.now() });
-    const backups = list.filter((p) => p.backup).sort((a, b) => a.updatedAt - b.updatedAt);
-    backups.slice(0, Math.max(0, backups.length - 3)).forEach((old) => list.splice(list.indexOf(old), 1));   // keep the newest three
-    savePresets(list);
-    return list[list.length - 1].name;
-  }
-
   async function restorePreset(preset, opts) {
     opts = opts || {};
     if (presetOpBusy) { if (runPresetId === preset.id) requestCancel(); else say('Please wait for the current action to finish.', false); return; }
@@ -552,16 +538,11 @@
       const total = plan.unequip.length + plan.equip.length;
       if (!total) { say(doubts.length ? 'Already matches (apart from what was skipped).' : 'Already matches this preset.', true); return; }
 
-      // ---- safety net
-      const backupName = saveBackup(build, snap);
-      if (backupName) renderPresetList();
-
       let done = 0;
       const progress = () => showRunToast('Restoring "' + preset.name + '" to ' + where + '\u2026 (' + done + '/' + total + ')', true, 0);
-      const undoHint = backupName ? ' Your previous layout is saved as "' + backupName + '".' : '';
       const cancelled = () => {
         if (!cancelRun) return false;
-        say('Cancelled "' + preset.name + '" \u2014 ' + where + ' may be part-way (' + done + '/' + total + ' steps done).' + undoHint);
+        say('Cancelled "' + preset.name + '" \u2014 ' + where + ' may be part-way (' + done + '/' + total + ' steps done).');
         return true;
       };
       progress();
@@ -570,7 +551,7 @@
       for (const crystalId of plan.unequip) {
         if (cancelled()) return;
         const r = await unequipCrystal(crystalId, build);
-        if (!r.ok) { say('Stopped: failed to unequip crystal #' + crystalId + (r.error ? ' \u2014 ' + r.error : '.') + undoHint, false); return; }
+        if (!r.ok) { say('Stopped: failed to unequip crystal #' + crystalId + (r.error ? ' \u2014 ' + r.error : '.'), false); return; }
         done++;
         progress();
       }
@@ -583,7 +564,7 @@
         const slot = card && ((w.pos && card.openSlots.find((o) => o.pos === w.pos)) || pickOpenSlot(card));
         if (!card || !card.equipmentInvId || !slot) { skipped++; say('Skipped crystal #' + w.id + ' \u2014 no open position in ' + (w.label || 'that slot') + '.', false); continue; }
         const r = await equipCrystal(w.id, card.equipmentInvId, slot.pos, build);
-        if (!r.ok) { say('Stopped: failed to equip crystal #' + w.id + (r.error ? ' \u2014 ' + r.error : '.') + undoHint, false); return; }
+        if (!r.ok) { say('Stopped: failed to equip crystal #' + w.id + (r.error ? ' \u2014 ' + r.error : '.'), false); return; }
         done++;
         progress();
       }
@@ -591,8 +572,8 @@
       // ---- check the result rather than assume it
       let off = skipped;
       try { off = planRestore(wants, scanEquipmentSnapshot(await getContextDoc(false, build))).equip.length; } catch (_) { /* best effort */ }
-      if (off) { say('Restored, but ' + off + ' crystal(s) did not end up where the preset has them.' + undoHint, false); return; }
-      say('Preset "' + preset.name + '" restored to ' + where + (doubts.length ? ' (some parts skipped).' : '.') + undoHint, true);
+      if (off) { say('Restored, but ' + off + ' crystal(s) did not end up where the preset has them.', false); return; }
+      say('Preset "' + preset.name + '" restored to ' + where + (doubts.length ? ' (some parts skipped).' : '.'), true);
     } finally {
       presetOpBusy = false; cancelRun = false; runPresetId = null; syncRunButtons();
     }
@@ -1713,7 +1694,7 @@
             <h3 class="pcp-modal-title" id="pcpRestoreTitle" style="font-size:20px;">Restore preset to:</h3>
             <button type="button" class="pcp-close-btn" data-pcp-close="pcpRestoreModal">&times;</button>
           </div>
-          <div class="pcp-modal-sub">Crystals stay on equipment slots, so the gear in them doesn't matter. That quickset is made to match the preset: crystals that aren't in it get unlinked, and the other two quicksets are not touched. What it had is saved first as a &quot;Before restore&quot; preset.</div>
+          <div class="pcp-modal-sub">Crystals stay on equipment slots, so the gear in them doesn't matter. That quickset is made to match the preset: crystals that aren't in it get unlinked, and the other two quicksets are not touched.</div>
           <div class="pcp-set-choice">
             <button type="button" class="pcp-btn" data-restore-build="pve"></button>
             <button type="button" class="pcp-btn" data-restore-build="attack"></button>
