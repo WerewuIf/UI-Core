@@ -3,21 +3,21 @@
     {
       "id": "crystal-presets",
       "name": "Crystal Presets",
-      "version": "1.8.1",
+      "version": "1.10.0",
       "url": "addons/crystal-presets.js",
       "button": true
     },
     {
       "id": "gear-presets",
       "name": "Gear Presets",
-      "version": "3.6.0",
+      "version": "3.7.0",
       "url": "addons/gear-presets.js",
       "button": true
     },
     {
       "id": "pet-presets",
       "name": "Pet Presets",
-      "version": "2.11.0",
+      "version": "2.12.0",
       "url": "addons/pet-presets.js",
       "button": true
     },
