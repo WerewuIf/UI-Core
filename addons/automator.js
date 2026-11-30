@@ -556,6 +556,15 @@ const cubeMemoStep = (memo, c, now) => {
   }
   return memo && !memo.ended ? Object.assign({}, memo, { ended: now }) : memo;   // the engine runs and sees no Cube: the remembered one is over
 };
+// The dungeon list as a second source (guild_dungeon.php: Active Dungeon Templates + "Previous Instances (Clears)"). `last` = the newest finished Cube id on the list,
+// read while NO Cube is open. It tells us which Cube was the last one and that it is over, never WHEN it ended (that is why `fromList` is set: no age is shown).
+// The engine's own heartbeat stays the better source and wins whenever it knows a newer Cube; this only fills the gap when it has not looped (or never ran).
+const cubeMemoFromList = (memo, last, now) => {
+  if (!last) return memo;
+  if (memo && memo.instanceId && Number(memo.instanceId) > Number(last)) return memo;                     // remembers a NEWER Cube than any finished one: keep it, the engine marks it over
+  if (memo && String(memo.instanceId) === String(last)) return memo.ended ? memo : Object.assign({}, memo, { ended: now, fromList: true });   // the list says that Cube is over
+  return { instanceId: String(last), at: now, ended: now, nodes: null, fromList: true };                  // nothing remembered, or an older Cube: the last finished one
+};
 // What the Cube fold shows. kind: live | wait (engine reads this Cube, no states yet) | last (remembered states, with their age) | ended | none. `ago(ts)` words an age.
 const cubeMemoView = (memo, c, now, ago) => {
   if (c && c.nodes) return { kind: 'live', nodes: c.nodes, at: 0, id: String(c.instanceId || ''), note: '' };
@@ -565,7 +574,7 @@ const cubeMemoView = (memo, c, now, ago) => {
     return { kind: 'wait', nodes: null, at: 0, id: String(c.instanceId), note: 'Cube Suite has not reported room states yet (it does on its next loop).' };
   }
   if (!m) return { kind: 'none', nodes: null, at: 0, id: '', note: 'No Cube read yet. Room states show once Cube Suite has seen one: open the Cube page, or switch the Cube on in Tasks. The rooms and mob caps below are saved settings and work without one.' };
-  if (m.ended || !m.nodes || now - m.at > CUBE_MEMO_FRESH) return { kind: 'ended', nodes: null, at: m.ended || m.at, id: m.instanceId, note: 'No Cube open (the last one was #' + m.instanceId + ', ' + say(m.ended || m.at) + '). A new Cube starts with some rooms locked, so states show once it has been read. The rooms and mob caps below are saved settings.' };
+  if (m.ended || !m.nodes || now - m.at > CUBE_MEMO_FRESH) { const known = !m.fromList; return { kind: 'ended', nodes: null, at: known ? m.ended || m.at : 0, id: m.instanceId, note: 'No Cube open (the last one was #' + m.instanceId + (known ? ', ' + say(m.ended || m.at) : ', from the dungeon list') + '). A new Cube starts with some rooms locked, so states show once it has been read. The rooms and mob caps below are saved settings.' }; }
   return { kind: 'last', nodes: m.nodes, at: m.at, id: m.instanceId, note: 'Cube Suite is not running, so these room states are from ' + say(m.at) + ' (Cube #' + m.instanceId + '; it may be over by now). Open the Cube page, or switch the Cube on in Tasks, for a live read.' };
 };
 const cubeMemoStore = Core.store(ID + '-cubememo', { def: null });
@@ -574,7 +583,27 @@ const CubeMemo = (() => {
   const observe = () => { try { const next = cubeMemoStep(memo, cubeStatusNow(), Date.now()); if (next !== memo) { memo = next; if (Tab.isMain()) cubeMemoStore.set(memo); } } catch (_) { /* a memo is a bonus */ } };
   cubeMemoStore.watch((v) => { if (!Tab.isMain()) memo = v || null; });   // the main tab writes it; the others follow
   setInterval(observe, 20000); observe();
-  return { observe, get: () => memo, view: (c, ago) => cubeMemoView(memo, c, Date.now(), ago) };
+  // Fed by every read of the dungeon list (Dungeons.instances calls this), and read on its own at most every 5 min while Cube Suite is not live with a Cube,
+  // so "the last Cube" shows even when the engine has never looped. The read is the usual cached one (30 s) and only runs in the main tab with the Dungeons part on.
+  const topId = (a) => (a || []).map(String).filter((x) => /^\d+$/.test(x)).reduce((m, x) => (m === '' || Number(x) > Number(m) ? x : m), '');
+  const fromList = (ins) => {
+    try {
+      if (!ins || !ins.grid || ((ins.v || {}).crucible || []).length) return;                  // not a real read, or a Cube is open: the engine's status owns the memo
+      const next = cubeMemoFromList(memo, topId((ins.ended || {}).crucible), Date.now());
+      if (next !== memo) { memo = next; if (Tab.isMain()) cubeMemoStore.set(memo); UI.dirty(); }
+    } catch (_) { /* a memo is a bonus */ }
+  };
+  let listAt = 0;
+  const pollList = async () => {
+    try {
+      if (!Tab.isMain() || Guard.isFaulted() || !Kernel.isOn('dungeons') || Date.now() - listAt < 300000) return;
+      const c = cubeStatusNow(); if (c && c.running && c.instanceId) return;                    // Cube Suite is live on an open Cube
+      if (typeof Dungeons.instances !== 'function') return;
+      listAt = Date.now(); await Dungeons.instances(false);                                      // the read calls fromList
+    } catch (_) { /* a memo is a bonus */ }
+  };
+  setInterval(pollList, 60000); setTimeout(pollList, 8000);
+  return { observe, fromList, get: () => memo, view: (c, ago) => cubeMemoView(memo, c, Date.now(), ago) };
 })();
 /* ---- end CUBE MEMO ---- */
 const cubeTyrantOn = () => !(cfg.tasks.cube && cfg.tasks.cube.tyrant === false);   // Tyrant Conclave switched on for every Cube while the Automator drives (Tasks → Cube): on by default
@@ -2649,11 +2678,18 @@ Object.assign(Dungeons, (() => {
       let id = ''; try { id = new URL(a.getAttribute('href'), BASE).searchParams.get('id') || ''; } catch (_) { /* */ }
       const t = typeOfTitle(h.textContent); if (id && t) v[t].push(String(id));
     });
-    const clears = r.doc.querySelectorAll('.grid.ended')[0];            // [0] = Clears (corpses still lootable), [1] = Failed
+    // Clears = corpses still lootable, Failed = none. Each ended grid is told apart by the section heading above it ("Previous Instances (Clears)" / "(Failed)"), so an
+    // empty or missing section can't shift the other one into its place (a page with only the Failed grid used to read it as the Clears). A page where neither heading
+    // is recognised keeps the old positional read: the first ended grid is the Clears.
+    const endedTitle = (g) => { let e = g.previousElementSibling; while (e && !e.matches('.section-title')) e = e.previousElementSibling; return e ? e.textContent || '' : ''; };
+    const endedGrids = Array.from(r.doc.querySelectorAll('.grid.ended'));
+    const clears = endedGrids.find((g) => /clears/i.test(endedTitle(g))) || endedGrids.find((g) => !/fail/i.test(endedTitle(g)));
     if (clears) clears.querySelectorAll('.card').forEach((card) => {
       const t = typeOfTitle((card.querySelector('.h') || {}).textContent), m = (card.textContent || '').match(/Instance #(\d+)/); if (t && m) ended[t].push(m[1]);
     });
     inst = { at: Date.now(), v, ended, grid: !!r.doc.querySelector('.grid') };   // grid: the page really had its lists on it (an empty or error page that the guard did not flag is not a read)
+    try { Graveyard.noteClosed(inst); } catch (_) { /* a trigger is a bonus (the graveyard task is defined further down) */ }
+    try { CubeMemo.fromList(inst); } catch (_) { /* a memo is a bonus */ }                       // the Cube card remembers the last finished Cube from here when its engine has not
     return inst;
   }
   async function pins(id) {                                              // the instance map: one pin per location
@@ -2953,7 +2989,7 @@ Object.assign(Loot, (() => {
     for (const r of fresh) {
       seen.add(r.key); const e = led[r.key];
       if (!e) { led[r.key] = Object.assign({}, r, { state: 'lootable', needsLoot: true, first: now, seen: now, verified: 0 }); continue; }
-      e.icon = r.icon || e.icon; e.area = r.area || e.area; e.isBoss = r.isBoss; if (r.expPerDmg != null) e.expPerDmg = r.expPerDmg; if (Number.isFinite(r.userDamage)) e.userDamage = r.userDamage; if (r.expire) e.expire = r.expire;
+      e.icon = r.icon || e.icon; e.area = r.area || e.area; e.isBoss = r.isBoss; e.closed = !!r.closed; if (r.expPerDmg != null) e.expPerDmg = r.expPerDmg; if (Number.isFinite(r.userDamage)) e.userDamage = r.userDamage; if (r.expire) e.expire = r.expire;
       e.seen = now; if (e.state === 'unverified') { e.state = 'lootable'; e.why = ''; }
     }
     for (const e of Object.values(led)) {
@@ -3022,7 +3058,10 @@ Object.assign(Loot, (() => {
     const ins = await Dungeons.instances(true), out = [];
     const counted = (label, fn, total) => { let n = 0; Work.set('scan', label, 0, total); return (j) => fn(j).finally(() => Work.set('scan', label, ++n, total)); };
     const all = (t) => [...new Set([...(ins.v[t] || []), ...(ins.ended[t] || [])])];
-    const push = (rows, inst, loc, isBoss, dtype) => rows.forEach((r) => { LootScan.learn({ name: r.name, kind: 'dungeon', dtype, locationId: loc, boss: isBoss, id: r.dgmid, instanceId: inst }); out.push({ key: `dungeon:${inst}:${r.dgmid}`, kind: 'dungeon', dtype, area: dtype === 'hard' ? 'castle' : dtype === 'crucible' ? 'cube' : 'shadow', monsterId: r.dgmid, instanceId: inst, locationId: loc, name: r.name, nameLow: r.name.toLowerCase(), isBoss, icon: r.icon, userDamage: null, needsLoot: true, expPerDmg: r.expPerDmg }); });
+    // closed = on the Clears list and not open any more. The game deletes a closed dungeon as soon as another one of the same type closes and auto-loots what is left
+    // in it (guild_dungeon.php: "Dungeon Closure Rule"), so these corpses cannot be stashed: Loot.closedFirst spends them at once.
+    const isClosed = (t, inst) => (ins.ended[t] || []).map(String).includes(String(inst)) && !(ins.v[t] || []).map(String).includes(String(inst));
+    const push = (rows, inst, loc, isBoss, dtype) => rows.forEach((r) => { LootScan.learn({ name: r.name, kind: 'dungeon', dtype, locationId: loc, boss: isBoss, id: r.dgmid, instanceId: inst }); out.push({ key: `dungeon:${inst}:${r.dgmid}`, kind: 'dungeon', dtype, area: dtype === 'hard' ? 'castle' : dtype === 'crucible' ? 'cube' : 'shadow', monsterId: r.dgmid, instanceId: inst, locationId: loc, name: r.name, nameLow: r.name.toLowerCase(), isBoss, icon: r.icon, userDamage: null, needsLoot: true, expPerDmg: r.expPerDmg, closed: isClosed(dtype, inst) }); });
     const hard = all('hard'), pinSets = await Dungeons.pool(hard, (id) => Dungeons.pins(id), 3), jobs = [];
     hard.forEach((id, i) => (pinSets[i] || []).forEach((p) => { if (!p.isLocked && p.isDone && p.locationId != null) jobs.push({ inst: id, loc: p.locationId }); }));
     const hr = await Dungeons.pool(jobs, counted('Graveyard · Castle rooms', (j) => Dungeons.deadMobs(j.inst, j.loc), jobs.length), 4);
@@ -3055,7 +3094,7 @@ Object.assign(Loot, (() => {
   }
 
   /* ---- age, from the corpse itself (no history needed): a wave corpse that expires sooner is older; dungeon ids only go up (instance, then room mob). Waves
-   * count as older than dungeon corpses: they are the ones that despawn, the old dungeon corpses stay. ---- */
+   * count as older than dungeon corpses: they are the ones that despawn. (A CLOSED dungeon's corpses do not stay either: see closedFirst.) ---- */
   const nz = (x) => Number(x) || 0;
   const ageOrder = (a, b) => (a.kind === b.kind
     ? (a.kind === 'wave' ? (a.expire > 0 ? a.expire : Infinity) - (b.expire > 0 ? b.expire : Infinity) || nz(a.monsterId) - nz(b.monsterId) : nz(a.instanceId) - nz(b.instanceId) || nz(a.monsterId) - nz(b.monsterId))
@@ -3204,6 +3243,36 @@ Object.assign(Loot, (() => {
       st.rows = st.rows.filter((r) => r.needsLoot !== false);
     } finally { st.claiming.delete(ck); UI.dirty('loot'); }
   }
+  /* CLOSED DUNGEONS FIRST. A closed dungeon (Shadowbridge, Castle, Cube) is deleted as soon as another dungeon of the same type closes, and whatever is still unlooted in
+   * it is auto-looted by the game then (guild_dungeon.php: "Dungeon Closure Rule"). Keeping those corpses for a later level-up is therefore pointless, so they are looted
+   * first, oldest first, whatever the stash limit says and without waiting for a level-up. Only corpses the last scan marked `closed` (their instance is on the Clears list
+   * and no longer open), and only ones that still give EXP (an out-levelled corpse, est 0, is left alone like everywhere else; unknown est is looted). Open dungeons and
+   * wave corpses keep the stash rules. Returns { claimed, exp, left }. */
+  async function closedFirst() {
+    const none = { claimed: 0, exp: 0, left: 0 };
+    if (!Kernel.isOn('loot') || !Tab.isMain() || st.scanning || st.looting || st.clearing) return none;
+    const todo = () => st.rows.filter((r) => r.kind === 'dungeon' && r.closed && r.needsLoot !== false && r.est !== 0 && !blocked(r)).sort(ageOrder);
+    const rows = todo(); if (!rows.length) return none;
+    st.looting = true; UI.dirty('loot');
+    let claimed = 0, exp = 0, dropped = 0, failed = 0, n = 0;
+    log(`🪦 ${rows.length} corpse${rows.length === 1 ? '' : 's'} in closed dungeons — looting ${rows.length === 1 ? 'it' : 'them'} first (the game auto-loots them when the next dungeon of that type closes)`, 'info');
+    try {
+      Work.set('scan', 'Looting closed dungeons', 0, rows.length);
+      for (const row of rows) {
+        if (!Tab.isMain() || !Run.tasksOn() || Guard.isFaulted()) break;                       // Stop pressed, another tab took over, or the site is signed out / down
+        const res = await claim(row); n++;
+        Work.set('scan', 'Looting closed dungeons', n, rows.length);
+        if (res.ok) { claimed++; exp += res.expDelta; st.rows = st.rows.filter((x) => x.key !== row.key); }
+        else if (res.skipped) { dropped++; st.rows = st.rows.filter((x) => x.key !== row.key); }
+        else if (res.retry) { log('⚠️ could not check a closed-dungeon corpse (page did not load) — stopping, the next check tries again', 'warn'); break; }
+        else failed++;
+        UI.dirty('loot'); await sleep(cfg.autoLoot.claimGapMs ?? 250);
+      }
+    } finally { Work.clear('scan'); st.looting = false; UI.dirty('loot'); }
+    if (exp > 0) await syncMe();
+    if (claimed || dropped || failed) log(`🪦 closed dungeons: looted ${claimed}${exp ? ` (+${fmtNum(exp)} EXP)` : ''}${dropped ? ` · ${dropped} already gone / looted` : ''}${failed ? ` · ${failed} refused (retried later)` : ''}`, claimed ? 'ok' : 'info');
+    return { claimed, exp, left: todo().length };
+  }
   async function onStamStall() {
     if (!lootOn() || !Kernel.isOn('loot') || !Tab.isMain()) return;
     if (st.scanning || st.looting || st.clearing || Date.now() - st.lastStuckAt < 15000) return;
@@ -3228,7 +3297,7 @@ Object.assign(Loot, (() => {
   // "Loot now": always look first (the rows are only as fresh as the last scan), then claim
   async function scanAndPass() { if (st.clearing) return; await scan(true); await pass(); }
   const ledgerInfo = () => { const c = { lootable: 0, unverified: 0, looted: 0, gone: 0, foreign: 0 }; Object.values(led).forEach((e) => { c[e.state] = (c[e.state] || 0) + 1; }); return c; };
-  return { onStamStall, levelUpFirst, nextPlan, scan, ageOrder, pass, scanAndPass, blocked, expNeeded, waiting: () => Object.values(led).filter(isLive), ledgerInfo, state: st, estimate, claimOne: async (row) => { const r = await claim(row); if (r.ok) { st.rows = st.rows.filter((x) => x.key !== row.key); UI.dirty('loot'); } return r; } };
+  return { onStamStall, levelUpFirst, closedFirst, nextPlan, scan, ageOrder, pass, scanAndPass, blocked, expNeeded, waiting: () => Object.values(led).filter(isLive), ledgerInfo, state: st, estimate, claimOne: async (row) => { const r = await claim(row); if (r.ok) { st.rows = st.rows.filter((x) => x.key !== row.key); UI.dirty('loot'); } return r; } };
 })());
 
 /* ===================================================================================================================
@@ -4244,8 +4313,10 @@ Object.assign(Farm, (() => {
  *                     finishes done quests, accepts the next one it can do.
  *   Battle Pass       the hunt on /battle_pass.php (Lizardman Flamecaster / Shadowclaw by default) the same way.
  *   Merchant          buys the weekly-restock gold items (and Damon's weekly offers) once per server week (resets Sunday 00:00 server time).
- *   Graveyard         two settings: keep a stash of EXP corpses worth N level-ups (default 5) and check every N days (default 1; also right after a Cube run). A check scans +
- *                     checks the ledger, loots everything above the stash that still gives EXP, oldest first (stamina potions on hold). Out-levelled (0 EXP) corpses are left alone. The EXP-needed auto-loot on a stamina stall stays as it was.
+ *   Graveyard         two settings: keep a stash of EXP corpses worth N level-ups (default 5) and check every N days (default 1; also right after a Cube run, and as soon
+ *                     as a closed dungeon turns up that the last check did not cover). A check scans, then loots the corpses of CLOSED dungeons first (the game deletes a closed
+ *                     dungeon when the next one of that type closes and auto-loots what is left), oldest first, whatever the stash says; out-levelled (0 EXP) corpses are left alone.
+ *                     Corpses of open dungeons and waves are kept for the next level-up (Loot.levelUpFirst). The EXP-needed auto-loot on a stamina stall stays as it was.
  *   Extraction        raises shadows from one dead Grakthar gate mob type you pick (a General or a normal mob). Needs only the corpse: no join, no kill. Remembers the
  *                     ids of the chosen mob while they live, checks each corpse's battle page, POSTs the extraction; stops when the day's attempts are used
  *                     and tries again every 10 min (a refused try costs nothing); skips a mob type the game refuses (until Retry skipped types).
@@ -4658,32 +4729,53 @@ const Battle = (() => {
   return { tick, parseQuest };
 })();
 
-const Graveyard = (() => {                                              // the task: every N days (and after a Cube run) a full scan that keeps the corpse list and EXP estimates fresh. It never loots: corpses are spent on the next level-up (Loot.levelUpFirst), oldest first
+const Graveyard = (() => {                                              // the task: a full scan that keeps the corpse list and EXP estimates fresh, every N days, right after a Cube run, and as soon as a dungeon is seen closed. Corpses of an OPEN dungeon / a wave are not looted here: they are spent on the next level-up (Loot.levelUpFirst), oldest first. Corpses of a CLOSED dungeon are looted at once (Loot.closedFirst): the game deletes a closed dungeon when the next one of that type closes and auto-loots what is left
   const setInfo = (p) => Tasks.info('graveyard', p);
-  const DAY = 86400000, RETRY_MS = 20 * 60000;
-  const trig = Core.store(ID + '-graveyard-trigger', { def: { lastRunAt: 0, cubeDue: false, line: '' } });   // lastRunAt: the last finished check; cubeDue: a Cube run ended and its corpses are not scanned yet; line: the result shown while waiting
-  const T = () => Object.assign({ lastRunAt: 0, cubeDue: false, line: '' }, trig.get() || {});
+  const DAY = 86400000, RETRY_MS = 20 * 60000, TYPES = ['easy', 'hard', 'crucible'];
+  const trig = Core.store(ID + '-graveyard-trigger', { def: { lastRunAt: 0, cubeDue: false, closedDue: false, seen: [], line: '' } });   // lastRunAt: the last finished check; cubeDue: a Cube run ended and its corpses are not scanned yet; closedDue: a closed dungeon the last check did not know turned up; seen: the closed dungeon ids the last check covered; line: the result shown while waiting
+  const T = () => Object.assign({ lastRunAt: 0, cubeDue: false, closedDue: false, seen: [], line: '' }, trig.get() || {});
   const gapMs = () => Math.max(0.25, Number(cfg.tasks.graveyard.everyDays) || 1) * DAY;
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const save = (o) => trig.set(Object.assign(T(), o));
+  const closedIds = (ins) => [].concat(...TYPES.map((t) => ((ins && ins.ended) || {})[t] || [])).map(String);   // the Clears list: closed dungeons whose corpses can still be looted (the Failed ones have none)
+  let working = false;                                                  // a check is under way: its own list reads must not ask for another one
+  // Every read of the dungeon list calls this (Dungeons.instances). A closed dungeon the last check did not cover = a check is due now, not in up to a day: the game deletes
+  // a closed dungeon (and auto-loots it) as soon as another of that type closes. The first read after a fresh start covers every closed dungeon, so what is already waiting is looted too.
+  function noteClosed(ins) {
+    try {
+      if (working || !cfg.tasks.graveyard.enabled || !ins || !ins.grid) return;
+      const t = T(); if (t.closedDue) return;
+      const seen = new Set((t.seen || []).map(String)); if (!closedIds(ins).some((id) => !seen.has(id))) return;
+      save({ closedDue: true }); Tasks.poke('graveyard', 5000);
+    } catch (_) { /* a trigger is a bonus: the interval check still runs */ }
+  }
   async function tick() {
     const g = cfg.tasks.graveyard; if (!g.enabled) return;
     if (Loot.state.clearing || Loot.state.looting || Loot.state.scanning) { setInfo({ state: 'idle', line: 'the graveyard is busy — looks again soon' }); return 2 * 60000; }
     const t = T();
     const wait = t.lastRunAt + gapMs() - Date.now();                      // a first check (lastRunAt 0) is due at once; a page load alone does not make one due
-    if (!t.cubeDue && wait > 0) { setInfo({ state: 'ok', line: t.line || 'waiting for the next check', at: t.lastRunAt }); return wait; }   // shown with the time of the last real check
-    const wasCube = !!t.cubeDue; if (wasCube) save({ cubeDue: false });  // cleared as the scan starts: a Cube run that ends while it is under way owes the next one
-    log(`🪦 graveyard check — ${wasCube ? 'a Cube run ended' : 'the interval is up'}`, 'info');
+    if (!t.cubeDue && !t.closedDue && wait > 0) { setInfo({ state: 'ok', line: t.line || 'waiting for the next check', at: t.lastRunAt }); return wait; }   // shown with the time of the last real check
+    const wasCube = !!t.cubeDue, wasClosed = !!t.closedDue; if (wasCube || wasClosed) save({ cubeDue: false, closedDue: false });  // cleared as the scan starts: a Cube run that ends while it is under way owes the next one
+    log(`🪦 graveyard check — ${wasCube ? 'a Cube run ended' : wasClosed ? 'a dungeon is closed' : 'the interval is up'}`, 'info');
     setInfo({ state: 'run', line: 'scanning the whole graveyard…' });
-    const t0 = Date.now(); await Loot.scan(true);                         // looks only: corpses are spent when a level-up is due (Loot.levelUpFirst), never in bulk
-    if (!(Loot.state.lastScanAt >= t0)) { if (wasCube) save({ cubeDue: true }); setInfo({ state: 'warn', line: 'could not scan the graveyard — trying again later' }); return RETRY_MS; }   // signed out / site down / stopped: it picks up again
-    const P = Loot.nextPlan(), line = P.ok ? plural(P.all, 'EXP corpse') + ' · ' + String(gyText(P)).replace(/^\S+ /, '') : 'scanned · could not read your EXP';
+    working = true; let got = { claimed: 0, exp: 0, left: 0 }, covered = null;
+    try {
+      // the closed dungeons this check covers = the list as it is BEFORE the scan: one that closes while the scan / loot runs is not marked covered, so it gets its own check
+      try { if (typeof Dungeons.instances === 'function') { const pre = await Dungeons.instances(true); if (pre && pre.grid) covered = closedIds(pre); } } catch (_) { /* no list: nothing is marked covered */ }
+      const t0 = Date.now(); await Loot.scan(true);                       // looks first: the rows (and which of them are in a closed dungeon) are only as fresh as this scan
+      if (!(Loot.state.lastScanAt >= t0)) { if (wasCube || wasClosed) save({ cubeDue: wasCube, closedDue: wasClosed }); setInfo({ state: 'warn', line: 'could not scan the graveyard — trying again later' }); return RETRY_MS; }   // signed out / site down / stopped: it picks up again
+      setInfo({ state: 'run', line: 'looting the closed dungeons…' });
+      got = await Loot.closedFirst();                                     // closed dungeons first: everything else stays for the next level-up
+      if (covered) save({ seen: covered });
+    } finally { working = false; }
+    const P = Loot.nextPlan(), core = P.ok ? plural(P.all, 'EXP corpse') + ' · ' + String(gyText(P)).replace(/^\S+ /, '') : 'scanned · could not read your EXP';
+    const line = (got.claimed ? `looted ${plural(got.claimed, 'closed-dungeon corpse')}${got.exp ? ' (+' + fmtNum(got.exp) + ' EXP)' : ''}${got.left ? ', ' + got.left + ' left' : ''} · ` : '') + core;
     save({ lastRunAt: Date.now(), line });
     setInfo({ state: P.ok ? 'ok' : 'warn', line });
     return gapMs();
   }
   const afterCube = () => { if (!cfg.tasks.graveyard.enabled) return; save({ cubeDue: true }); Tasks.poke('graveyard', 90000); };   // a Cube run leaves corpses in the Cube rooms: a scan 90 s after it ends
-  return { tick, afterCube, nextAt: () => T().lastRunAt + gapMs() };
+  return { tick, afterCube, noteClosed, nextAt: () => T().lastRunAt + gapMs() };
 })();
 
 const Merchant = (() => {
@@ -5028,7 +5120,7 @@ Object.assign(Tasks, (() => {
   define({ id: 'guild', name: 'Adventure Guild', icon: '📜', desc: 'Kill quests: finish, accept, auto-farm the kills', every: () => mins(cfg.tasks.guild.everyMin, 5), enabled: () => !!cfg.tasks.guild.enabled, tick: Guild.tick });
   define({ id: 'bp', name: 'Battle Pass', icon: '🎫', desc: 'The hunt of the pass, auto-farmed', every: () => mins(cfg.tasks.bp.everyMin, 10), enabled: () => !!cfg.tasks.bp.enabled, tick: Battle.tick });
   define({ id: 'merchant', name: 'Merchant', icon: '🛒', desc: 'Buys the weekly restock once per server week', every: () => mins(cfg.tasks.merchant.everyMin, 30), enabled: () => !!cfg.tasks.merchant.enabled, tick: Merchant.tick });
-  define({ id: 'graveyard', name: 'Corpse stash', icon: '🪦', desc: 'Keeps EXP corpses for your next level-ups; past the limit, loots one instead of a potion', every: () => 6 * 3600000, enabled: () => !!cfg.tasks.graveyard.enabled, tick: Graveyard.tick });
+  define({ id: 'graveyard', name: 'Corpse stash', icon: '🪦', desc: 'Keeps EXP corpses for your next level-ups; past the limit, loots one instead of a potion. Closed dungeons (Shadowbridge, Castle, Cube) are looted first, as soon as they close', every: () => 6 * 3600000, enabled: () => !!cfg.tasks.graveyard.enabled, tick: Graveyard.tick });
   define({ id: 'extract', name: 'Extraction', icon: '☠️', desc: 'Raises shadows from dead Grakthar gate monsters: no join or kill needed', every: () => mins(cfg.tasks.extract.everyMin, 5), enabled: () => !!cfg.tasks.extract.enabled, tick: Extract.tick });
   define({ id: 'pvp.solo', name: 'PvP · Solo', icon: '⚔️', group: 'pvp', desc: 'placeholder — plug your PvP module in', placeholder: true, enabled: () => !!cfg.tasks.pvp.solo.enabled });
   define({ id: 'pvp.team', name: 'PvP · Team', icon: '🛡️', group: 'pvp', desc: 'placeholder — plug your PvP module in', placeholder: true, enabled: () => !!cfg.tasks.pvp.team.enabled });
@@ -5862,7 +5954,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   function cubeBody(c) {
     const out = [], v = c.view;
     if (v) out.push(...cubePanels(c, v));
-    else if (!c.running) out.push(note(c.background ? 'Cube Suite has not read the page yet. It reports once its engine has looped.' : 'Cube Suite is not running on this page. It runs on the Cube page, or on any page while Cube is on in Tasks and the Automator is started.'));
+    else if (!c.running) { const lm = CubeMemo.get(), lastNote = lm && lm.ended && lm.instanceId ? ' Last Cube: #' + lm.instanceId + '.' : ''; out.push(note((c.background ? 'Cube Suite has not read the page yet. It reports once its engine has looped.' : 'Cube Suite is not running on this page. It runs on the Cube page, or on any page while Cube is on in Tasks and the Automator is started.') + lastNote)); }
     else if (c.instanceId && !('view' in c)) out.push(note('This Cube Suite is too old to report PvP and Shadow army (needs 3.6.5+). Reload so the new version loads.'));   // no `view` key at all = an older Cube Suite: it will never report them
     else out.push(note(c.instanceId ? 'PvP and Shadow army are not read yet: Cube Suite reports them on its next loop.' : 'No active Cube. PvP and Shadow army show here while a Cube is open and Cube Suite runs.'));
     return out;
@@ -5909,7 +6001,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
         setOn: (v) => { T.bp.enabled = v; if (v) Tasks.poke('bp'); else Farm.drop('bp'); }, action: check('bp', 'Check now') }),
       taskRow({ key: 'merchant', icon: '🛒', title: 'Merchant', tip: 'Weekly restock · resets Sunday 00:00 server', on: T.merchant.enabled, line: taskText('merchant', T.merchant.enabled) || 'Weekly restock · resets Sunday 00:00 server',
         setOn: (v) => { T.merchant.enabled = v; if (v) Tasks.poke('merchant'); }, action: { icon: '↻', tip: ms.done ? 'Recheck' : 'Buy now', fn: () => { Merchant.reset(); Tasks.poke('merchant'); draw(); } } }),
-      taskRow({ key: 'graveyard', icon: '🪦', title: 'Corpse stash', tip: 'Keeps EXP corpses for your next level-ups. Past this many levels\' worth, the next potion is looted instead', on: gt.enabled,
+      taskRow({ key: 'graveyard', icon: '🪦', title: 'Corpse stash', tip: 'Keeps EXP corpses for your next level-ups. Past this many levels\' worth, the next potion is looted instead. Corpses of a closed dungeon are looted first: the game auto-loots them when the next dungeon of that type closes', on: gt.enabled,
         line: (gt.enabled ? `keeping ${gt.keepLevels} level${gt.keepLevels === 1 ? '' : 's'}` : 'Keeps EXP corpses for your next level-ups') + (taskText('graveyard', gt.enabled) ? ' · ' + taskText('graveyard', gt.enabled) : ''),
         setOn: (v) => { gt.enabled = !!v; if (v) Tasks.poke('graveyard'); }, action: { icon: '📈', tip: Loot.state.looting ? 'Looting…' : 'Level up now', fn: () => { Loot.scanAndPass().then(() => draw()); draw(); } },
         body: () => [h('div', { class: 'ma-sr-o tm', style: { margin: 0 } }, opt('Keep a stash of', num(() => gt.keepLevels, (n) => { gt.keepLevels = Math.round(n); }, { min: 0, max: 50, unit: 'levels', parse: parseFloat }))), gNext ? note(gNext) : null] }),
@@ -6526,7 +6618,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     const shown = rooms.filter((nm) => !f || ['cube', 'crucible', 'pve', nm].join(' ').toLowerCase().includes(f));
     if (f && !shown.length && !'cube crucible pvp sa shadow army'.includes(f)) return null;
     const all = [].concat(n.pvp || [], n.sa || [], n.pve || []).filter(([k]) => k !== 'locked'), done = all.filter(([k]) => k === 'cleared').length;   // locked / not-assigned nodes can never be cleared: leave them out of the goal
-    const head = ['\u{1F9CA} Cube', h('small', {}, (!c.running ? (c.background ? 'not read yet' : 'not running') : c.instanceId ? '#' + c.instanceId + ' · ' + (c.mode === 'fast' ? 'fast run' : 'normal') : 'no active Cube') + (mv.kind === 'last' ? ' · read ' + ago(mv.at) : mv.kind === 'ended' ? ' · last Cube ' + ago(mv.at) : ''))];
+    const head = ['\u{1F9CA} Cube', h('small', {}, (!c.running ? (c.background ? 'not read yet' : 'not running') : c.instanceId ? '#' + c.instanceId + ' · ' + (c.mode === 'fast' ? 'fast run' : 'normal') : 'no active Cube') + (mv.kind === 'last' ? ' · read ' + ago(mv.at) : mv.kind === 'ended' ? (mv.at ? ' · last Cube ' + ago(mv.at) : ' · last Cube #' + mv.id) : ''))];
     const aside = [all.length ? h('span', { class: 'ma-pill' + (done === all.length ? ' ok' : done ? ' blue' : '') }, done + '/' + all.length) : null].filter(Boolean);
     return fold('grp:cube', !!(c.running || c.background), head, () => {
       const body = [];                                               // PvP and Shadow army live in Overview, the schedule in Settings → Cube, the on / off switch in Tasks; here only the PvE rooms
