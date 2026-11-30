@@ -54,6 +54,14 @@
   // power_crystals.php, since that's the only page with those forms and
   // modals — it's gated separately, further down, with onCrystalsPage().
 
+  // Option (Addons panel > Crystal Presets > Options): Capture skips the "which quickset?" screen and uses the one being viewed. Off by default.
+  try {
+    if (Core.settings && Core.settings.define) Core.settings.define('crystal-presets', { title: 'Crystal Presets', icon: '💎', fields: [
+      { key: 'captureViewed', type: 'bool', default: false, label: 'Capture the quickset I am viewing', help: 'Capture saves the quickset you are looking at straight away, instead of asking which one. Off by default.' },
+    ] });
+  } catch (e) { console.warn('[crystal-presets] options not registered', e); }
+  const captureViewedOn = () => { try { return !!(Core.settings && Core.settings.get && Core.settings.get('crystal-presets', 'captureViewed')); } catch (_) { return false; } };
+
   const CRYSTALS_PATH = '/power_crystals.php';
   const CRYSTALS_URL = new URL(CRYSTALS_PATH, location.origin).href;
   // The page has three quicksets (?build=pve | attack | defense): linking / unlinking in one never changes the other two, so every read and write names its build.
@@ -1769,6 +1777,7 @@
 
     document.getElementById('pcpRefreshBtn').addEventListener('click', () => renderPresetList(true));
     document.getElementById('pcpCaptureBtn').addEventListener('click', () => {
+      if (captureViewedOn()) { captureCurrent(selectedSet()); return; }
       const pick = selectedSet();   // the tab you are looking at in the Current card is the one offered first
       document.querySelectorAll('#pcpCaptureModal [data-capture-build]').forEach((btn) => {
         const b = btn.getAttribute('data-capture-build');
