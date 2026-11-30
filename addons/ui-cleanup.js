@@ -369,6 +369,28 @@ const __ucOn = (id) => { try { return !(Core && Core.settings && Core.settings.m
       .gd-dungeon-row .actions .btn { padding: 5px 10px !important; font-size: 12px !important; }
       .gd-dungeon-empty { font-size: 13px; color: #8a90ad; padding: 10px 0; }
 
+      /* --- guild trophies: one compact chip strip instead of big inline-styled cards.
+         flex-basis:100% gives it its own full-width row inside the page's .row so the
+         chips lay out left to right rather than stacking in a narrow third-width column. --- */
+      .gd-trophy-panel { flex: 1 1 100% !important; padding: 10px 14px !important; margin: 12px 0 !important; }
+      .gd-trophy-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+      .gd-trophy-title { font-size: 14px; font-weight: 800; color: #FFD369; }
+      .gd-trophy-count { font-size: 11px; color: #8a90ad; }
+      .gd-trophy-list { display: flex; flex-wrap: wrap; gap: 6px; }
+      .gd-trophy {
+        display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%;
+        background: #171923; border: 1px solid #443d30; border-radius: 999px;
+        padding: 3px 10px; font-size: 12px; color: #ead8ae;
+      }
+      .gd-trophy .gd-t-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+      .gd-trophy .gd-t-date { flex: 0 0 auto; font-size: 10px; color: #8a90ad; font-variant-numeric: tabular-nums; }
+      .gd-trophy-list.gd-collapsed .gd-trophy:nth-child(n+7) { display: none; }
+      .gd-trophy-more {
+        background: none; border: 1px dashed #443d30; border-radius: 999px; cursor: pointer;
+        padding: 3px 10px; font-size: 11px; color: #cdd4ff;
+      }
+      .gd-trophy-more:hover { background: #171923; }
+
       /* --- chat feed tightened --- */
       #guildChatPreview .msg { padding: 4px 0 !important; gap: 8px !important; display: flex; }
       #guildChatPreview .avatar { width: 26px !important; height: 26px !important; flex: 0 0 26px !important; border-radius: 6px; }
@@ -634,6 +656,79 @@ const __ucOn = (id) => { try { return !(Core && Core.settings && Core.settings.m
     cardsRow.replaceWith(list);
   }
 
+  // ---------- guild trophies ----------
+  // The server renders each trophy as an inline-styled card (24px Georgia heading, 12/16px padded
+  // inline-blocks), which is far taller than anything else on the page. Rebuilt as a chip strip:
+  // newest first (server order), the first GD_TROPHY_VISIBLE shown, the rest behind a "+N more" toggle.
+  // Selector is the panel's own class (.guild-trophy-panel), not its heading, so a reworded title can't break it.
+  const GD_TROPHY_VISIBLE = 6; // keep in step with the nth-child(n+7) rule in injectStyles()
+
+  function trophyDateLabel(raw) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw || '');
+    if (!m) return raw || '';
+    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    return isNaN(d) ? raw : d.toLocaleDateString('en', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  }
+
+  function condenseTrophies() {
+    const panel = document.querySelector('.guild-trophy-panel');
+    if (!panel || panel.classList.contains('gd-trophy-panel')) return;
+
+    const items = Array.from(panel.querySelectorAll('article')).map(a => ({
+      name: (a.querySelector('strong')?.textContent || '').trim(),
+      date: (a.querySelector('small')?.textContent || '').trim()
+    })).filter(t => t.name);
+    if (!items.length) return; // empty / unexpected markup: leave the server's version alone
+
+    clearInlineStyle(panel);
+    panel.classList.add('gd-trophy-panel');
+
+    const head = document.createElement('div');
+    head.className = 'gd-trophy-head';
+    const title = document.createElement('span');
+    title.className = 'gd-trophy-title';
+    title.textContent = '🏆 Guild Trophies';
+    const count = document.createElement('span');
+    count.className = 'gd-trophy-count';
+    count.textContent = String(items.length);
+    head.append(title, count);
+
+    const list = document.createElement('div');
+    list.className = 'gd-trophy-list';
+    items.forEach(t => {
+      const chip = document.createElement('span');
+      chip.className = 'gd-trophy';
+      chip.title = t.date ? `${t.name} — ${t.date}` : t.name;
+      const name = document.createElement('span');
+      name.className = 'gd-t-name';
+      name.textContent = t.name;
+      chip.appendChild(name);
+      if (t.date) {
+        const date = document.createElement('span');
+        date.className = 'gd-t-date';
+        date.textContent = trophyDateLabel(t.date);
+        chip.appendChild(date);
+      }
+      list.appendChild(chip);
+    });
+
+    panel.replaceChildren(head, list);
+
+    if (items.length > GD_TROPHY_VISIBLE) {
+      const extra = items.length - GD_TROPHY_VISIBLE;
+      list.classList.add('gd-collapsed');
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'gd-trophy-more';
+      more.textContent = `+${extra} more`;
+      more.addEventListener('click', () => {
+        const collapsed = list.classList.toggle('gd-collapsed');
+        more.textContent = collapsed ? `+${extra} more` : 'Show less';
+      });
+      list.appendChild(more);
+    }
+  }
+
   // ---------- dispatch ----------
 
   function run() {
@@ -643,6 +738,7 @@ const __ucOn = (id) => { try { return !(Core && Core.settings && Core.settings.m
     condenseTreasury();
     condenseBuildings();
     condenseDungeons();
+    condenseTrophies();
     applyInitialScroll();
   }
 
@@ -1433,8 +1529,10 @@ const __ucOn = (id) => { try { return !(Core && Core.settings && Core.settings.m
       body.querySelector(':scope > .h')?.classList.add('dungeon-list-name');
 
       const metas = Array.from(body.querySelectorAll(':scope > .meta'));
-      metas[0]?.remove(); // the long description
-      const tagRow = metas[1];
+      // The long description has no .tag children; the tag row does. A dungeon with no description used to lose its
+      // tag row here (metas[0] was the tag row), so only drop a first .meta that really is the blurb.
+      if (metas[0] && !metas[0].querySelector('.tag')) metas.shift().remove();
+      const tagRow = metas[0];
       tagRow?.classList.add('dungeon-list-tags');
 
       const actionRow = body.querySelector(':scope > .row');
