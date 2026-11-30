@@ -1243,7 +1243,7 @@
     document.getElementById('pcpRestoreTitle').textContent = 'Restore "' + preset.name + '" to:';
     document.querySelectorAll('#pcpRestoreModal [data-restore-build]').forEach((btn) => {
       const b = btn.getAttribute('data-restore-build');
-      btn.textContent = BUILD_LABEL[b] + (b === own ? '  \u00b7 captured here' : '');
+      btn.textContent = BUILD_LABEL[b];
       btn.className = 'pcp-btn' + (b === own ? ' pcp-btn-success' : '');
     });
     document.getElementById('pcpRestoreModal').classList.add('show');
