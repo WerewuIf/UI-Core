@@ -1894,28 +1894,33 @@
       .pp-btn:disabled{ opacity:.5; cursor:not-allowed; }
 
 
-      .pp-current { padding:9px 10px 10px; margin-bottom:12px; border-radius:16px;
+      .pp-current { padding:12px; margin-bottom:14px; border-radius:16px;
         background:linear-gradient(180deg,#1b2848,#121b33); border:1px solid rgba(110,168,255,.45);
         box-shadow:0 10px 24px rgba(0,0,0,.4), inset 0 0 0 1px rgba(110,168,255,.10); }
-      .pp-current-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+      .pp-current-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
       .pp-current-badge { font-size:10px; font-weight:800; letter-spacing:.06em; text-transform:uppercase;
         color:#cfe0ff; background:rgba(110,168,255,.18); border:1px solid rgba(110,168,255,.5);
         border-radius:999px; padding:2px 9px; }
       .pp-current-sub { font-size:12px; color:#9caad0; }
-      .pp-current-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; }
-      .pp-current-tile { min-width:0; padding:7px 8px 8px; border-radius:12px; background:rgba(8,12,24,.45);
-        border:1px solid rgba(255,255,255,.06); }
-      .pp-current-tile.active { border-color:rgba(46,204,113,.45); }
-      .pp-current-th { display:flex; align-items:center; gap:6px; margin-bottom:6px; min-height:22px; }
-      .pp-current-label { flex:1 1 auto; min-width:0; font-size:12px; font-weight:700; color:#cfd8f7;
-        white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .pp-current-tile.active .pp-current-label { color:#8ee6a8; }
-      .pp-current-count { font-size:11px; color:#9caad0; }
-      .pp-current-icons { display:flex; flex-wrap:wrap; gap:3px 8px; align-items:center; }
-      .pp-current-grp { display:inline-flex; gap:2px; }
-      .pp-current-icons img { width:34px; height:34px; border-radius:6px; object-fit:cover;
-        border:1px solid rgba(255,255,255,.10); background:#0d1322; }
-      .pp-current-none { font-size:12px; color:#7d8bb0; }
+      .pp-current-head .pp-btn { margin-left:auto; padding:4px 11px; font-size:12px; }
+      .pp-current-tabs { display:flex; gap:4px; padding:3px; margin-bottom:10px; border-radius:12px;
+        background:rgba(8,12,24,.55); border:1px solid rgba(255,255,255,.07); }
+      .pp-current-tab { flex:1 1 0; min-width:0; display:flex; align-items:center; justify-content:center; gap:6px;
+        padding:7px 6px; border:0; border-radius:9px; background:transparent; color:#9caad0; cursor:pointer;
+        font-family:inherit; font-size:12px; font-weight:700; white-space:nowrap; }
+      .pp-current-tab:hover { color:#e6ecff; background:rgba(255,255,255,.05); }
+      .pp-current-tab.sel { background:rgba(110,168,255,.22); color:#fff; box-shadow:inset 0 0 0 1px rgba(110,168,255,.55); }
+      .pp-current-tabname { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+      .pp-current-n { flex:0 0 auto; font-size:10px; font-weight:800; padding:1px 6px; border-radius:999px; background:rgba(255,255,255,.10); }
+      .pp-current-dot { flex:0 0 auto; width:7px; height:7px; border-radius:50%; background:#2ecc71; box-shadow:0 0 0 2px rgba(46,204,113,.25); }
+      .pp-current-none { font-size:12px; color:#7d8bb0; padding:10px 4px; }
+      .pp-cur-pets { display:grid; grid-template-columns:repeat(auto-fit, minmax(118px, 1fr)); gap:10px; }
+      .pp-cur-pet { min-width:0; display:flex; flex-direction:column; align-items:center; gap:6px; padding:11px 8px 10px; text-align:center;
+        border-radius:12px; background:rgba(8,12,24,.45); border:1px solid rgba(255,255,255,.06); }
+      .pp-cur-pet.empty { opacity:.5; justify-content:center; min-height:132px; border-style:dashed; }
+      .pp-cur-pet img { width:76px; height:76px; border-radius:12px; object-fit:cover; border:1px solid rgba(255,255,255,.12); background:#0d1322; }
+      .pp-cur-name { font-size:12px; font-weight:700; color:#e6ecff; line-height:1.25; word-break:break-word; }
+      .pp-cur-meta { font-size:11px; color:#9caad0; }
       .pp-row{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px;
         background:#11192d; border:1px solid rgba(255,255,255,.06); border-radius:14px; margin-bottom:10px; flex-wrap:wrap; }
       .pp-row-name{ font-weight:800; }
@@ -2185,43 +2190,82 @@
     return n;
   }
 
-  // ---------- "Current" card: the pets on each team right now ----------
-  let currentRun = 0;
-  async function renderCurrentCard(force) {
+  // ---------- "Current" card: what is on your teams right now, shown full size one set at a time (the tabs switch between sets) ----------
+  let currentRun = 0, curData = null, curSel = null;
+  const CUR_SEL_KEY = 'ppCurSel';
+  function selectedSet() {
+    let saved = null;
+    try { const v = localStorage.getItem(CUR_SEL_KEY); if (TEAM_KEYS.includes(v)) saved = v; } catch (_) {}
+    return curSel || (isPetsPage() ? getUrlTeam() : null) || saved || 'attack';   // a tab you clicked, else the set that is open on this page, else the last one you looked at
+  }
+  function curEl(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  async function loadCurrentFor(teamKey, force) {
+    const live = await readLiveTeam(teamKey, force);
+    const pets = SLOT_IDS.map((sid) => live.slots[sid] || null);   // keep empty slots so the three positions stay visible
+    return { pets, count: pets.filter(Boolean).length };
+  }
+  function paintCurrentBody(body, d, teamKey) {
+    if (!d.count) { body.appendChild(curEl('div', 'pp-current-none', 'No pets on ' + TEAM_LABELS[teamKey] + '.')); return; }
+    const grid = curEl('div', 'pp-cur-pets');
+    d.pets.forEach((p, i) => {
+      if (!p) { grid.appendChild(curEl('div', 'pp-cur-pet empty', 'Slot ' + (i + 1) + ' empty')); return; }
+      const card = curEl('div', 'pp-cur-pet');
+      const img = document.createElement('img');
+      img.src = p.image; img.alt = p.name;
+      const meta = [p.level ? 'Lv ' + p.level : '', p.stars ? p.stars + '\u2605' : ''].filter(Boolean).join(' \u00b7 ');
+      card.append(img, curEl('div', 'pp-cur-name', p.name));
+      if (meta) card.appendChild(curEl('div', 'pp-cur-meta', meta));
+      grid.appendChild(card);
+    });
+    body.appendChild(grid);
+  }
+  function paintCurrentCard() {
     const box = document.getElementById('ppCurrent');
     if (!box) return;
-    const run = ++currentRun;
-    const card = document.createElement('div');
-    card.className = 'pp-current';
-    card.innerHTML = '<div class="pp-current-head"><span class="pp-current-badge">Current</span><span class="pp-current-sub">pets on your teams right now</span></div>';
-    if (!box.firstChild) box.appendChild(card.cloneNode(true));
-    const lives = await mapLimit(TEAM_KEYS, 3, (t) => readLiveTeam(t, !!force).catch(() => null));
-    if (run !== currentRun) return;
-    const grid = document.createElement('div');
-    grid.className = 'pp-current-grid';
-    TEAM_KEYS.forEach((t, i) => {
-      const tile = document.createElement('div');
-      tile.className = 'pp-current-tile' + (isPetsPage() && getUrlTeam() === t ? ' active' : '');
-      const live = lives[i];
-      const pets = live ? SLOT_IDS.map((s) => live.slots[s]).filter(Boolean) : [];
-      const head = document.createElement('div');
-      head.className = 'pp-current-th';
-      head.innerHTML = '<span class="pp-current-label">' + esc(TEAM_LABELS[t]) + '</span><span class="pp-current-count">' + (pets.length ? pets.length + '/3' : '') + '</span>';
-      const holder = document.createElement('div');
-      holder.className = 'pp-current-icons';
-      if (!live) holder.innerHTML = '<span class="pp-current-none">Could not load.</span>';
-      else if (!pets.length) holder.innerHTML = '<span class="pp-current-none">No pets on this team.</span>';
-      else pets.forEach((p) => {
-        const img = document.createElement('img');
-        img.src = p.image;
-        img.title = p.name + (p.level ? ' \u2014 Lv ' + p.level : '') + (p.stars ? ' \u2014 ' + p.stars + '\u2605' : '');
-        holder.appendChild(img);
+    const openHere = (isPetsPage() ? getUrlTeam() : null);
+    const sel = selectedSet();
+    const card = curEl('div', 'pp-current');
+    const head = curEl('div', 'pp-current-head');
+    head.append(curEl('span', 'pp-current-badge', 'Current'), curEl('span', 'pp-current-sub', 'pets on your teams right now'));
+
+    const tabs = curEl('div', 'pp-current-tabs');
+    tabs.setAttribute('role', 'tablist');
+    TEAM_KEYS.forEach((k) => {
+      const d = curData && curData[k];
+      const tab = curEl('button', 'pp-current-tab' + (k === sel ? ' sel' : ''));
+      tab.type = 'button';
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', k === sel ? 'true' : 'false');
+      if (k === openHere) { const dot = curEl('span', 'pp-current-dot'); dot.title = 'Open on this page'; tab.appendChild(dot); }
+      tab.appendChild(curEl('span', 'pp-current-tabname', TEAM_LABELS[k]));
+      if (d && d.count) tab.appendChild(curEl('span', 'pp-current-n', String(d.count)));
+      tab.addEventListener('click', () => {
+        curSel = k;
+        try { localStorage.setItem(CUR_SEL_KEY, k); } catch (_) {}
+        paintCurrentCard();   // from the data already loaded: no refetch
       });
-      tile.append(head, holder);
-      grid.appendChild(tile);
+      tabs.appendChild(tab);
     });
-    card.appendChild(grid);
+    const body = curEl('div', 'pp-current-body');
+    if (!curData) body.appendChild(curEl('div', 'pp-current-none', 'Loading\u2026'));
+    else if (!curData[sel]) body.appendChild(curEl('div', 'pp-current-none', 'Could not load.'));
+    else paintCurrentBody(body, curData[sel], sel);
+    card.append(head, tabs, body);
     box.replaceChildren(card);
+  }
+  async function renderCurrentCard(force) {
+    const run = ++currentRun;
+    if (!curData) paintCurrentCard();   // first paint: header and tabs while the three sets load
+    const results = await Promise.all(TEAM_KEYS.map((k) => loadCurrentFor(k, !!force).catch(() => null)));
+    if (run !== currentRun) return;   // a newer render is in charge
+    curData = {};
+    TEAM_KEYS.forEach((k, i) => { curData[k] = results[i]; });
+    paintCurrentCard();
   }
 
   function renderPresetList(force) {
