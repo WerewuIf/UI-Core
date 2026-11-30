@@ -647,6 +647,22 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
       .gp-btn-danger{ background:linear-gradient(135deg, #7b3040, #b4465c); }
       .gp-btn:disabled{ opacity:.5; cursor:not-allowed; }
 
+
+      .gp-current { padding:12px 14px; margin-bottom:14px; border-radius:16px;
+        background:linear-gradient(180deg,#1b2848,#121b33); border:1px solid rgba(110,168,255,.45);
+        box-shadow:0 10px 24px rgba(0,0,0,.4), inset 0 0 0 1px rgba(110,168,255,.10); }
+      .gp-current-head { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+      .gp-current-badge { font-size:10px; font-weight:800; letter-spacing:.06em; text-transform:uppercase;
+        color:#cfe0ff; background:rgba(110,168,255,.18); border:1px solid rgba(110,168,255,.5);
+        border-radius:999px; padding:2px 9px; }
+      .gp-current-sub { font-size:12px; color:#9caad0; }
+      .gp-current-line { display:flex; gap:10px; align-items:flex-start; padding:7px 0; border-top:1px solid rgba(255,255,255,.06); }
+      .gp-current-label { flex:0 0 100px; font-size:12px; font-weight:700; color:#9caad0; padding-top:5px; }
+      .gp-current-line.active .gp-current-label { color:#8ee6a8; }
+      .gp-current-icons { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+      .gp-current-icons img { width:28px; height:28px; border-radius:7px; object-fit:cover;
+        border:1px solid rgba(255,255,255,.10); background:#0d1322; }
+      .gp-current-none { font-size:12px; color:#7d8bb0; padding-top:5px; }
       .gp-row{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px;
         background:#11192d; border:1px solid rgba(255,255,255,.06); border-radius:14px; margin-bottom:10px; flex-wrap:wrap; }
       .gp-row-name{ font-weight:800; }
@@ -812,7 +828,46 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
     renderPresetList();
   }
 
-  async function renderPresetList() {
+  // ---------- "Current" card: what is equipped right now, in all three sets ----------
+  let currentRun = 0;
+  async function renderCurrentCard(force = false) {
+    const box = document.getElementById('gpCurrent');
+    if (!box) return;
+    const run = ++currentRun;
+    const card = document.createElement('div');
+    card.className = 'gp-current';
+    card.innerHTML = '<div class="gp-current-head"><span class="gp-current-badge">Current</span><span class="gp-current-sub">gear equipped right now</span></div>';
+    if (!box.firstChild) box.appendChild(card.cloneNode(true));
+    const snaps = await Promise.all(SET_KEYS.map(async (k) => {
+      try { return scanEquippedSnapshot(await getContextDoc(k, force)); } catch (_) { return null; }
+    }));
+    if (run !== currentRun) return;
+    SET_KEYS.forEach((k, i) => {
+      const line = document.createElement('div');
+      line.className = 'gp-current-line' + (isInventoryPage() && getUrlSet() === k ? ' active' : '');
+      const label = document.createElement('div');
+      label.className = 'gp-current-label';
+      label.textContent = SET_LABELS[k];
+      line.appendChild(label);
+      const holder = document.createElement('div');
+      holder.className = 'gp-current-icons';
+      const snap = snaps[i];
+      const items = snap ? Object.values(snap) : [];
+      if (!snap) holder.innerHTML = '<span class="gp-current-none">Could not load.</span>';
+      else if (!items.length) holder.innerHTML = '<span class="gp-current-none">Nothing equipped.</span>';
+      else items.forEach((it) => {
+        const img = document.createElement('img');
+        img.src = it.image; img.title = it.name;
+        holder.appendChild(img);
+      });
+      line.appendChild(holder);
+      card.appendChild(line);
+    });
+    box.replaceChildren(card);
+  }
+
+  async function renderPresetList(force = false) {
+    renderCurrentCard(force);
     const wrap = document.getElementById('gpList');
     const presets = loadPresets();
     if (!presets.length) {
@@ -1026,6 +1081,7 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
             <h3 class="gp-modal-title">Gear Presets</h3>
             <button type="button" class="gp-close-btn" data-gp-close="gpModal">&times;</button>
           </div>
+          <div id="gpCurrent"></div>
           <div id="gpList"></div>
           <div class="gp-footer">
             <button type="button" class="gp-btn gp-btn-soft" id="gpRefreshBtn" title="Re-read your current gear">⟳ Refresh</button>
@@ -1131,7 +1187,7 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
       });
     });
 
-    document.getElementById('gpRefreshBtn').addEventListener('click', () => renderPresetList());
+    document.getElementById('gpRefreshBtn').addEventListener('click', () => renderPresetList(true));
     document.getElementById('gpCaptureBtn').addEventListener('click', openCaptureModal);
     document.getElementById('gpNewBlank').addEventListener('click', () => {
       const name = prompt('Name this new preset:', `Preset ${loadPresets().length + 1}`);
