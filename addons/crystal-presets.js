@@ -377,7 +377,8 @@
         if (um) {
           crystalIds.push(um[1]);
           const im = btn.querySelector('img');
-          crystals.push({ id: um[1], pos: i + 1, image: im ? im.src : '', name: im ? (im.alt || im.title || '') : '', powered: !btn.classList.contains('standby') });
+          const am = /position \d+:\s*(.+?),\s*(?:powered|dormant)\s*$/i.exec(btn.getAttribute('aria-label') || '');
+          crystals.push({ id: um[1], pos: i + 1, image: im ? im.src : '', name: (im && (im.alt || im.title)) || (am ? am[1] : ''), powered: !btn.classList.contains('standby') });
         } else if (!btn.classList.contains('filled')) {
           const m = /openPickerModal\((\d+)(?:\s*,\s*(\d+))?\)/.exec(onclick);
           if (m) {
@@ -398,6 +399,46 @@
   };
   // the open position a crystal should go to: a powered one first (the leftmost), else any open one
   const pickOpenSlot = (eq) => (eq && eq.openSlots && (eq.openSlots.find((o) => o.powered) || eq.openSlots[0])) || null;
+
+  // ---------- what a preset says, set against what is on the page ----------
+  // A preset item is one equipment SLOT: { key:'slot:ring', crystalIds:[...in position order], positions:[1,2,...] }.
+  // `positions` (written by Capture) says which of the slot's four positions each crystal sits in. Presets made before that, or
+  // edited by hand in the editor, don't have it: their crystals fill the slot left to right in the saved order.
+  function resolvePreset(preset, snap) {
+    const bySlot = {};
+    snap.forEach((e) => { bySlot[e.key] = e; });
+    const wants = [], seen = new Set();   // in preset order (an array on purpose: crystal ids are numbers, and object keys would be re-sorted)
+    let unresolved = 0;
+    (preset.items || []).forEach((item) => {
+      if (!item.crystalIds || !item.crystalIds.length) return;
+      const card = bySlot[item.key];
+      if (!card) { unresolved++; return; }
+      const exact = Array.isArray(item.positions) && item.positions.length === item.crystalIds.length;
+      item.crystalIds.forEach((id, i) => {
+        id = String(id);
+        if (seen.has(id)) return;   // a crystal can only be in one place in a quickset
+        seen.add(id);
+        wants.push({ id, key: item.key, label: card.label, pos: exact ? (parseInt(item.positions[i], 10) || 0) : 0 });   // pos 0 = first free position
+      });
+    });
+    return { wants, unresolved };
+  }
+  // What has to change to get from the snapshot to the wanted layout: unlink everything that is in the way, then link what is missing.
+  function planRestore(wants, snap) {
+    const at = {};   // crystal id -> where it sits now
+    snap.forEach((e) => e.crystals.forEach((c) => { at[c.id] = { key: e.key, pos: c.pos }; }));
+    const right = (w) => !!at[w.id] && at[w.id].key === w.key && (!w.pos || at[w.id].pos === w.pos);
+    const wanted = {};
+    wants.forEach((w) => { wanted[w.id] = w; });
+    const unequip = Object.keys(at).filter((id) => !wanted[id] || !right(wanted[id]));
+    const equip = wants.filter((w) => !right(w));
+    return { unequip, equip };
+  }
+  // The preset items for a snapshot: every slot that holds crystals, each crystal with the position it sits in.
+  const snapToItems = (snap) => snap.filter((e) => e.crystals.length).map((e) => ({
+    key: e.key, icon: e.icon, label: e.label,
+    crystalIds: e.crystals.map((c) => c.id), positions: e.crystals.map((c) => c.pos),
+  }));
 
   // ---------- storage ----------
 
@@ -429,9 +470,7 @@
       notify('Could not reach power_crystals.php to read current equipment.', false);
       return;
     }
-    const items = snap
-      .filter((e) => e.crystalIds.length)
-      .map((e) => ({ key: e.key, icon: e.icon, label: e.label, crystalIds: e.crystalIds.slice() }));
+    const items = snapToItems(snap);
     if (!items.length) {
       notify('Nothing is currently linked in ' + BUILD_LABEL[build] + ' — nothing to capture.', false);
       return;
@@ -444,82 +483,116 @@
     notify('Saved preset "' + preset.name + '".', true);
   }
 
+  // Restoring makes ONE quickset match the preset. It is a plan first and changes second, so a preset that can't be read can never
+  // leave a quickset empty:
+  //   - a preset that resolves to nothing changes nothing;
+  //   - a preset that is only partly readable asks first (and an API call, which can't ask, refuses);
+  //   - the layout being replaced is saved as a "Before restore" preset, so any restore can be walked back.
+  // opts: { target: 'pve'|'attack'|'defense', silent: API call (never asks, refuses on doubt), confirmed: the user already picked the quickset }
+  const BACKUP_PREFIX = '\u21b6 Before restore';
+  function saveBackup(build, snap) {
+    const items = snapToItems(snap);
+    if (!items.length) return null;
+    const d = new Date(), pad = (n) => (n < 10 ? '0' : '') + n;
+    const list = loadPresets();
+    list.push({ id: makePresetId(), name: BACKUP_PREFIX + ' \u00b7 ' + BUILD_LABEL[build] + ' \u00b7 ' + pad(d.getHours()) + ':' + pad(d.getMinutes()),
+      build, items, backup: true, updatedAt: Date.now() });
+    const backups = list.filter((p) => p.backup).sort((a, b) => a.updatedAt - b.updatedAt);
+    backups.slice(0, Math.max(0, backups.length - 3)).forEach((old) => list.splice(list.indexOf(old), 1));   // keep the newest three
+    savePresets(list);
+    return list[list.length - 1].name;
+  }
+
   async function restorePreset(preset, opts) {
+    opts = opts || {};
     if (presetOpBusy) { if (runPresetId === preset.id) requestCancel(); else say('Please wait for the current action to finish.', false); return; }
-    // Where it goes: the quickset asked for (row selector / API `target`), else the one the preset was captured from.
+    // Where it goes: the quickset asked for (restore prompt / API `target`), else the one the preset was captured from.
     // (presets saved before the quicksets existed are PvE)
-    const build = BUILD_IDS.includes(opts && opts.target) ? opts.target : (BUILD_IDS.includes(preset.build) ? preset.build : 'pve');
-    if (!(opts && opts.silent) && !confirm('Restore preset "' + preset.name + '" to ' + BUILD_LABEL[build] + '? This re-equips crystals there to match the saved layout.')) return;
+    const build = BUILD_IDS.includes(opts.target) ? opts.target : (BUILD_IDS.includes(preset.build) ? preset.build : 'pve');
+    const where = BUILD_LABEL[build];
+    if (!opts.silent && !opts.confirmed && !confirm('Restore preset "' + preset.name + '" to ' + where + '? This re-equips crystals there to match the saved layout.')) return;
 
     presetOpBusy = true; cancelRun = false; runPresetId = preset.id; syncRunButtons();
 
     try {
-      let currentSnap;
+      // ---- read, always fresh: this is about to change things
+      let snap, catalog;
       try {
-        currentSnap = scanEquipmentSnapshot(await getContextDoc(false, build));
+        const doc = await getContextDoc(true, build);
+        snap = scanEquipmentSnapshot(doc);
+        catalog = scanCrystalCatalog(doc);
       } catch (err) {
-        say('Could not reach power_crystals.php to read current equipment (' + BUILD_LABEL[build] + ').', false);
+        say('Could not reach power_crystals.php to read current equipment (' + where + '). Nothing changed.', false);
         return;
       }
-      const currentLinks = {}; // crystalId -> key
-      currentSnap.forEach((e) => e.crystalIds.forEach((id) => { currentLinks[id] = e.key; }));
 
-      const currentKeys = new Set(currentSnap.map((e) => e.key));
-      const desiredLinks = {}; // crystalId -> key, only for gear currently equipped
-      let skippedOrphans = 0;
-      preset.items.forEach((item) => {
-        if (!currentKeys.has(item.key)) { skippedOrphans++; return; }
-        item.crystalIds.forEach((id) => { desiredLinks[id] = item.key; });
-      });
+      // ---- plan
+      const resolved = resolvePreset(preset, snap);
+      const known = Object.keys(catalog).length > 0;                       // (if the crystal list couldn't be read, don't second-guess)
+      const wants = known ? resolved.wants.filter((w) => catalog[w.id]) : resolved.wants;
+      const missing = resolved.wants.length - wants.length;
+      const hasCrystals = (preset.items || []).some((i) => i.crystalIds && i.crystalIds.length);
+      const refuse = (why) => { say('Nothing changed: ' + why, false); };
 
-      const toUnequip = Object.keys(currentLinks).filter((id) => desiredLinks[id] !== currentLinks[id]);
-      const toEquip = Object.keys(desiredLinks).filter((id) => currentLinks[id] !== desiredLinks[id]);
-      const total = toUnequip.length + toEquip.length;
-
-      if (!total) {
-        say(skippedOrphans ? 'Already matches (ignoring saved slots that were not found).' : 'Already matches this preset.', true);
-        return;
+      if (hasCrystals && !wants.length) { refuse('none of this preset\u2019s ' + (resolved.unresolved ? 'slots could be matched to a slot on this page' : 'crystals exist any more') + '.'); return; }
+      const doubts = [];
+      if (resolved.unresolved) doubts.push(resolved.unresolved + ' saved slot(s) can\u2019t be matched to a slot on this page');
+      if (missing) doubts.push(missing + ' saved crystal(s) no longer exist');
+      if (doubts.length) {
+        const text = doubts.join(' and ') + '.';
+        if (opts.silent) { refuse(text); return; }
+        if (!confirm(text + '\n\nRestore the rest to ' + where + ' anyway? Those are skipped, and crystals that are not in this preset get unlinked.')) { say('Cancelled \u2014 nothing changed.', true); return; }
       }
+      if (!hasCrystals) {
+        if (opts.silent) { refuse('this preset has no crystals.'); return; }
+        if (!confirm('This preset has no crystals, so restoring it unlinks every crystal in ' + where + '. Continue?')) { say('Cancelled \u2014 nothing changed.', true); return; }
+      }
+
+      const plan = planRestore(wants, snap);
+      const total = plan.unequip.length + plan.equip.length;
+      if (!total) { say(doubts.length ? 'Already matches (apart from what was skipped).' : 'Already matches this preset.', true); return; }
+
+      // ---- safety net
+      const backupName = saveBackup(build, snap);
+      if (backupName) renderPresetList();
 
       let done = 0;
-      const progress = () => showRunToast('Restoring "' + preset.name + '"\u2026 (' + done + '/' + total + ')', true, 0);
+      const progress = () => showRunToast('Restoring "' + preset.name + '" to ' + where + '\u2026 (' + done + '/' + total + ')', true, 0);
+      const undoHint = backupName ? ' Your previous layout is saved as "' + backupName + '".' : '';
       const cancelled = () => {
         if (!cancelRun) return false;
-        say('Cancelled "' + preset.name + '" \u2014 crystals may be part-way (' + done + '/' + total + ' steps done).');
+        say('Cancelled "' + preset.name + '" \u2014 ' + where + ' may be part-way (' + done + '/' + total + ' steps done).' + undoHint);
         return true;
       };
       progress();
 
-      for (const crystalId of toUnequip) {
+      // ---- 1. unlink what is in the way
+      for (const crystalId of plan.unequip) {
         if (cancelled()) return;
         const r = await unequipCrystal(crystalId, build);
-        if (!r.ok) { say('Stopped: failed to unequip crystal #' + crystalId + (r.error ? ' — ' + r.error : '.'), false); return; }
+        if (!r.ok) { say('Stopped: failed to unequip crystal #' + crystalId + (r.error ? ' \u2014 ' + r.error : '.') + undoHint, false); return; }
         done++;
         progress();
       }
 
-      for (const crystalId of toEquip) {
+      // ---- 2. link what is missing, in preset order, each into its saved position
+      let skipped = 0;
+      for (const w of plan.equip) {
         if (cancelled()) return;
-        const key = desiredLinks[crystalId];
-        const freshSnap = scanEquipmentSnapshot(await getContextDoc(false, build));
-        const target = freshSnap.find((e) => e.key === key);
-        const equipmentInvId = target ? target.equipmentInvId : null, slot = pickOpenSlot(target);
-        if (!equipmentInvId || !slot) {
-          say('Skipped crystal #' + crystalId + ' — no open slot found.', false);
-          continue;
-        }
-        const r = await equipCrystal(crystalId, equipmentInvId, slot.pos, build);
-        if (!r.ok) { say('Stopped: failed to equip crystal #' + crystalId + (r.error ? ' — ' + r.error : '.'), false); return; }
+        const card = scanEquipmentSnapshot(await getContextDoc(false, build)).find((e) => e.key === w.key);
+        const slot = card && ((w.pos && card.openSlots.find((o) => o.pos === w.pos)) || pickOpenSlot(card));
+        if (!card || !card.equipmentInvId || !slot) { skipped++; say('Skipped crystal #' + w.id + ' \u2014 no open position in ' + (w.label || 'that slot') + '.', false); continue; }
+        const r = await equipCrystal(w.id, card.equipmentInvId, slot.pos, build);
+        if (!r.ok) { say('Stopped: failed to equip crystal #' + w.id + (r.error ? ' \u2014 ' + r.error : '.') + undoHint, false); return; }
         done++;
         progress();
       }
 
-      say(
-        skippedOrphans
-          ? 'Preset restored. ' + skippedOrphans + ' saved slot(s) skipped (not found on this page).'
-          : 'Preset "' + preset.name + '" restored.',
-        true
-      );
+      // ---- check the result rather than assume it
+      let off = skipped;
+      try { off = planRestore(wants, scanEquipmentSnapshot(await getContextDoc(false, build))).equip.length; } catch (_) { /* best effort */ }
+      if (off) { say('Restored, but ' + off + ' crystal(s) did not end up where the preset has them.' + undoHint, false); return; }
+      say('Preset "' + preset.name + '" restored to ' + where + (doubts.length ? ' (some parts skipped).' : '.') + undoHint, true);
     } finally {
       presetOpBusy = false; cancelRun = false; runPresetId = null; syncRunButtons();
     }
@@ -730,7 +803,6 @@
         color:#cfe0ff; background:rgba(110,168,255,.18); border:1px solid rgba(110,168,255,.5);
         border-radius:999px; padding:2px 9px; }
       .pcp-current-sub { font-size:12px; color:#9caad0; }
-      .pcp-current-head .pcp-btn { margin-left:auto; padding:4px 11px; font-size:12px; }
       .pcp-current-tabs { display:flex; gap:4px; padding:3px; margin-bottom:10px; border-radius:12px;
         background:rgba(8,12,24,.55); border:1px solid rgba(255,255,255,.07); }
       .pcp-current-tab { flex:1 1 0; min-width:0; display:flex; align-items:center; justify-content:center; gap:6px;
@@ -1147,11 +1219,6 @@
     const card = curEl('div', 'pcp-current');
     const head = curEl('div', 'pcp-current-head');
     head.append(curEl('span', 'pcp-current-badge', 'Current'), curEl('span', 'pcp-current-sub', 'crystals on your equipment slots'));
-    const cap = curEl('button', 'pcp-btn pcp-btn-soft', 'Capture ' + BUILD_LABEL[sel]);
-    cap.type = 'button';
-    cap.title = 'Save what is linked in ' + BUILD_LABEL[sel] + ' as a new preset';
-    cap.addEventListener('click', () => captureCurrent(sel));
-    head.appendChild(cap);
     const tabs = curEl('div', 'pcp-current-tabs');
     tabs.setAttribute('role', 'tablist');
     BUILD_IDS.forEach((k) => {
@@ -1298,19 +1365,8 @@
   }
 
     function presetMatchesCurrent(preset, currentSnap) {
-    const currentLinks = {};
-    currentSnap.forEach((e) => e.crystalIds.forEach((id) => { currentLinks[id] = e.key; }));
-
-    const currentKeys = new Set(currentSnap.map((e) => e.key));
-    const desiredLinks = {};
-    preset.items.forEach((item) => {
-      if (!currentKeys.has(item.key)) return;
-      item.crystalIds.forEach((id) => { desiredLinks[id] = item.key; });
-    });
-
-    const toUnequip = Object.keys(currentLinks).some((id) => desiredLinks[id] !== currentLinks[id]);
-    const toEquip = Object.keys(desiredLinks).some((id) => currentLinks[id] !== desiredLinks[id]);
-    return !toUnequip && !toEquip;
+    const plan = planRestore(resolvePreset(preset, currentSnap).wants, currentSnap);
+    return !plan.unequip.length && !plan.equip.length;
   }
 
   function renamePreset(preset) {
@@ -1581,6 +1637,10 @@
       working.selectedKeys = Array.from(selectedKeys);
       working.updatedAt = Date.now();
       const list = loadPresets();
+      working.items.forEach((it) => {   // positions describe the crystals as captured: once a slot is edited they no longer do
+        const was = (preset.items || []).find((o) => o.key === it.key);
+        if (it.positions && !(was && JSON.stringify(was.crystalIds) === JSON.stringify(it.crystalIds))) delete it.positions;
+      });
       const idx = list.findIndex((p) => p.id === working.id);
       if (idx >= 0) list[idx] = working; else list.push(working);
       savePresets(list);
@@ -1609,6 +1669,7 @@
             <button type="button" class="pcp-btn pcp-btn-soft" id="pcpRefreshBtn" title="Re-fetch current equipment from the Power Crystals page">⟳ Refresh</button>
             <div style="flex:1 1 auto;"></div>
             <button type="button" class="pcp-btn pcp-btn-soft" id="pcpNewBlank">+ New Preset</button>
+            <button type="button" class="pcp-btn pcp-btn-success" id="pcpCaptureBtn" title="Save the crystals linked right now as a preset">Capture</button>
           </div>
         </div>
       </div>
@@ -1631,13 +1692,28 @@
         </div>
       </div>
 
+      <div class="pcp-modal" id="pcpCaptureModal">
+        <div class="pcp-modal-card" style="max-width:420px;">
+          <div class="pcp-modal-head">
+            <h3 class="pcp-modal-title" style="font-size:20px;">Capture Current Crystals</h3>
+            <button type="button" class="pcp-close-btn" data-pcp-close="pcpCaptureModal">&times;</button>
+          </div>
+          <div class="pcp-modal-sub">Which quickset's crystals do you want to save? Every slot is saved with each crystal in its position.</div>
+          <div class="pcp-set-choice">
+            <button type="button" class="pcp-btn" data-capture-build="pve"></button>
+            <button type="button" class="pcp-btn" data-capture-build="attack"></button>
+            <button type="button" class="pcp-btn" data-capture-build="defense"></button>
+          </div>
+        </div>
+      </div>
+
       <div class="pcp-modal" id="pcpRestoreModal">
         <div class="pcp-modal-card" style="max-width:420px;">
           <div class="pcp-modal-head">
             <h3 class="pcp-modal-title" id="pcpRestoreTitle" style="font-size:20px;">Restore preset to:</h3>
             <button type="button" class="pcp-close-btn" data-pcp-close="pcpRestoreModal">&times;</button>
           </div>
-          <div class="pcp-modal-sub">Crystals stay on equipment slots, so the gear in them doesn't matter. This overwrites the crystals linked in that quickset; the other two are not changed.</div>
+          <div class="pcp-modal-sub">Crystals stay on equipment slots, so the gear in them doesn't matter. That quickset is made to match the preset: crystals that aren't in it get unlinked, and the other two quicksets are not touched. What it had is saved first as a &quot;Before restore&quot; preset.</div>
           <div class="pcp-set-choice">
             <button type="button" class="pcp-btn" data-restore-build="pve"></button>
             <button type="button" class="pcp-btn" data-restore-build="attack"></button>
@@ -1690,9 +1766,11 @@
       if (restoreBtn && activeRestorePreset) {
         const p = activeRestorePreset; activeRestorePreset = null;
         closePcpModal('pcpRestoreModal');
-        restorePreset(p, { target: restoreBtn.getAttribute('data-restore-build'), silent: true });   // picking the quickset IS the confirmation
+        restorePreset(p, { target: restoreBtn.getAttribute('data-restore-build'), confirmed: true });   // picking the quickset IS the confirmation (it still asks if the preset is only partly readable)
         return;
       }
+      const capBtn = e.target.closest('[data-capture-build]');
+      if (capBtn) { closePcpModal('pcpCaptureModal'); captureCurrent(capBtn.getAttribute('data-capture-build')); return; }
       const closeBtn = e.target.closest('[data-pcp-close]');
       if (closeBtn) closePcpModal(closeBtn.getAttribute('data-pcp-close'));
       if (!e.target.closest('.pcp-menu-dropdown') && !e.target.closest('.pcp-menu-btn')) {
@@ -1702,13 +1780,23 @@
       }
     });
 
-    ['pcpEditorModal', 'pcpPickerModal', 'pcpDetailModal', 'pcpRestoreModal'].forEach((id) => {
+    ['pcpEditorModal', 'pcpPickerModal', 'pcpDetailModal', 'pcpRestoreModal', 'pcpCaptureModal'].forEach((id) => {
       document.getElementById(id).addEventListener('click', (e) => {
         if (e.target.id === id) closePcpModal(id);
       });
     });
 
     document.getElementById('pcpRefreshBtn').addEventListener('click', () => renderPresetList(true));
+    document.getElementById('pcpCaptureBtn').addEventListener('click', () => {
+      const pick = selectedSet();   // the tab you are looking at in the Current card is the one offered first
+      document.querySelectorAll('#pcpCaptureModal [data-capture-build]').forEach((btn) => {
+        const b = btn.getAttribute('data-capture-build');
+        const n = curData && curData[b] ? curData[b].count : null;
+        btn.textContent = BUILD_LABEL[b] + (n != null ? '  \u00b7  ' + n + ' crystal' + (n === 1 ? '' : 's') : '');
+        btn.className = 'pcp-btn' + (b === pick ? ' pcp-btn-success' : '');
+      });
+      document.getElementById('pcpCaptureModal').classList.add('show');
+    });
 
     document.getElementById('pcpNewBlank').addEventListener('click', () => {
       const name = prompt('Name this new preset:', 'Preset ' + (loadPresets().length + 1));
