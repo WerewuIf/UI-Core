@@ -15,7 +15,7 @@
  *                      Swappable: turn the part off (or delete it) and the wave bosses keep working.
  *   PART 3  DUELS      Phase duels, shared by wave and dungeon bosses
  *   PART 4  LOOT       graveyard scan + persisted ledger (corpses remembered by id, checked on their battle page before looting) + EXP-aware auto-loot,
- *                      levelUpFirst (Graveyard: above its level limit the next potion is looted instead, oldest corpses first; nothing is looted in bulk)
+ *                      levelUpFirst (Graveyard: the next potion is looted instead when corpses of a CLOSED dungeon wait, or above the level limit; closed-dungeon corpses first, then the rest oldest first, until the level rises; nothing is looted in bulk)
  *   PART 4b LOOT SCAN  reads every boss's loot / level / EXP cap into the cap choices; Export .txt (swappable)
  *   PART 5a FARM       the one auto-farm service (basic wave mobs only): level-400 tolerant, 10% batching, safe restore of your own set-up
  *   PART 5b TASKS      task master: Monsters, Adventure Guild, Battle Pass, Merchant (weekly), Extraction (shadows), PvP placeholders; Automator.tasks.define({...}) adds more
@@ -178,9 +178,9 @@ let cfg = mergeCfg(cfgStore.get());
 function saveCfg() { cfgStore.set(cfg); }
 const lootOn = () => !!cfg.autoLoot.enabled;   // Auto-loot: out of stamina and no potion left -> loot what levels you up
 const graveyardOn = () => !!(cfg.tasks && cfg.tasks.graveyard && cfg.tasks.graveyard.enabled);   // Graveyard: while the corpses are worth more than its level limit, the next potion is looted instead
-const levelText = (P) => !P || !P.ok ? null : !P.all ? `📈 Next level-up: ${fmtNum(P.need)} EXP · no EXP corpses known yet` : P.picks.length ? `📈 Next level-up: ${fmtNum(P.need)} EXP · the ${P.picks.length} oldest corpse${P.picks.length === 1 ? '' : 's'} cover it` : `📈 Next level-up: ${fmtNum(P.need)} EXP · corpses cover only ${fmtNum(P.total)}`;
+const levelText = (P) => !P || !P.ok ? null : !P.all ? `📈 Next level-up: ${fmtNum(P.need)} EXP · no EXP corpses known yet` : P.picks.length ? `📈 Next level-up: ${fmtNum(P.need)} EXP · the ${P.picks.length} ${P.closed && P.closed.n ? '' : 'oldest '}corpse${P.picks.length === 1 ? '' : 's'} cover it${P.closed && P.closed.n ? ' · closed dungeons first' : ''}` : `📈 Next level-up: ${fmtNum(P.need)} EXP · corpses cover only ${fmtNum(P.total)}`;
 const gyText = (P) => { if (!P || !P.ok) return null; const lv = P.levels > 0 ? `${P.levels} level-up${P.levels === 1 ? '' : 's'}` : '';
-  return !P.all ? '📦 No EXP corpses known yet' : P.armed ? `📈 Corpses cover ${lv ? 'over ' + lv : 'the next level-up'} · the next potion is looted instead` : `📦 ${fmtNum(P.total)} of ${fmtNum(P.allowance)} EXP saved · potions as usual until over ${lv || 'the next level-up'}`; };
+  return !P.all ? '📦 No EXP corpses known yet' : P.armed && P.closed && P.closed.n ? `📈 ${P.closed.n} closed-dungeon corpse${P.closed.n === 1 ? '' : 's'} (${fmtNum(P.closed.exp)} EXP) · the next potion is looted for the level-up instead, closed ones first` : P.armed ? `📈 Corpses cover ${lv ? 'over ' + lv : 'the next level-up'} · the next potion is looted instead` : `📦 ${fmtNum(P.total)} of ${fmtNum(P.allowance)} EXP saved · potions as usual until over ${lv || 'the next level-up'}`; };
 const monstersOn = () => !(cfg.tasks && cfg.tasks.monsters && cfg.tasks.monsters.enabled === false);   // (a saved config from before this switch has none: on)
 cfgStore.watch((v) => { if (v && JSON.stringify(v) !== JSON.stringify(cfg)) { cfg = mergeCfg(v); UI.dirty(); } });
 
@@ -1072,7 +1072,7 @@ const targetKey = (t) => `${t.kind}:${t.instanceId || ''}:${t.monsterId}`;
 /* ---- slots the other parts fill in. Each has a harmless stub, so deleting PART 2 / 3 / 4 never breaks the wave bosses ---- */
 const Dungeons = { nextCheck: () => Infinity, refresh: async () => {}, sideMobs: null, corpses: null };   // PART 2 fills this
 const Duels = { fight: null, bootPage: () => {} };                                                         // PART 3 fills this
-const Loot = { onStamStall: async () => {}, levelUpFirst: async () => false, nextPlan: () => ({ ok: false, need: 0, picks: [], pickSum: 0, total: 0, all: 0, allowance: 0, levels: 0, armed: false }) };                                                              // PART 4 fills this
+const Loot = { onStamStall: async () => {}, levelUpFirst: async () => false, nextPlan: () => ({ ok: false, need: 0, picks: [], pickSum: 0, total: 0, all: 0, allowance: 0, levels: 0, armed: false, closed: { n: 0, exp: 0 } }), closedWaiting: () => ({ n: 0, exp: 0 }) };                                                              // PART 4 fills this
 const Farm = { busy: () => false, hold: () => {}, manual: () => false, locked: () => '', mode: () => ({ kind: 'auto', why: '' }), nudge: () => {}, wantAuto: () => true, recover: () => {}, info: () => ({}) };                                   // PART 5a fills this (the shared auto-farm service)
 const Tasks = {};                                                                                          // PART 5b fills this (task registry)
 const LootScan = { available: false, state: { running: false, stop: false, label: '', done: 0, total: 0, read: 0, added: 0, notes: [], error: '', startedAt: 0, endedAt: 0 }, run: async () => {}, stop() {}, download() {}, text: () => '', learn() {} };   // PART 4b fills this
@@ -1362,7 +1362,7 @@ const effectiveClass = () => { const o = (cfg.classOverride || 'auto').toLowerCa
  *                            defense crystals go on the gear that is equipped NOW
  *   sigils.carry(teamBefore) the sigils the old pets wore go to the pets that took their place (same main slot / same link level)
  * and the way back, so a restore never puts anything "on any free piece":
- *   crystals.restore(snap)   every crystal goes back on the piece of gear it was on (matched by the gear's art)
+ *   crystals.restore(snap)   every crystal goes back on the equipment SLOT it was on (Weapon, Ring 2, ...). Crystals follow the slot, not the item in it, so this does not depend on which gear is on
  *   sigils.undo(moves)       every sigil that was moved goes back to the pet it came from, in reverse order
  * The pure parts (choosing, diffing, planning) sit between KIT-BEGIN and KIT-END: tests/kit.test.js loads them as they are.
  */
@@ -1407,7 +1407,19 @@ const Kit = (() => {
     Object.keys(wanted || {}).forEach((k) => wanted[k].forEach((id) => { want[String(id)] = k; order.push([String(id), k]); }));
     return { unequip: Object.keys(at).filter((id) => want[id] !== at[id]), equip: order.filter(([id, k]) => at[id] !== k).map(([id, key]) => ({ id, key })) };
   }
-  // restore: every piece of gear that is on now gets what the snapshot says it had (nothing if it was not in it); gear that is not on is skipped
+  // Crystals sit on equipment SLOTS (card.key = 'slot:weapon', 'slot:ring-2', ...), not on the item in them. A layout saved before that is keyed by the gear's art (card.art):
+  // it is matched to the slot that shows that art now. { layout (slot keys), unmapped (keys that matched no slot and had crystals), legacy (some key had to be matched by art) }
+  function slotLayout(layout, cards) {
+    const out = {}, unmapped = []; let legacy = false;
+    Object.keys(layout || {}).forEach((k) => {
+      const ids = (layout[k] || []).map(String);
+      let c = cards.find((x) => x.key === k);
+      if (!c) { c = cards.find((x) => x.art && x.art === k); if (c) legacy = true; }
+      if (c && !(c.key in out)) out[c.key] = ids; else if (ids.length) unmapped.push(k);
+    });
+    return { layout: out, unmapped, legacy };
+  }
+  // restore: every slot gets what the snapshot says it had (nothing if it was not in it); a saved slot the page does not have is skipped
   function restoreWanted(snapLayout, cards) {
     const wanted = {}, skipped = [];
     cards.forEach((c) => { wanted[c.key] = ((snapLayout || {})[c.key] || []).map(String).slice(0, Math.max(0, c.slotCount | 0)); });
@@ -1424,7 +1436,7 @@ const Kit = (() => {
     });
     return out;
   }
-  return { SLOTS, effectOf, bestLayout, layoutOf, layoutDiff, restoreWanted, positionChanges };
+  return { SLOTS, effectOf, bestLayout, layoutOf, layoutDiff, slotLayout, restoreWanted, positionChanges };
 })();
 /* KIT-END */
 
@@ -1458,20 +1470,29 @@ const BuildKit = (() => {
       const cimg = card.querySelector('img'), cnm = card.querySelector('.crystal-name, .crystal-title, .name, .title, h3, h4, strong'), onm = /openInfoFromData\(this,\s*'([^']*)'\)/.exec(imgBtn.getAttribute('onclick') || '');   // the page puts the name only in the info button's onclick
       catalog[m[1]] = { type: eff.type, value: eff.value, level: lv ? parseInt(String(lv.textContent).replace(/\D/g, ''), 10) || 0 : 0, name: String((onm && onm[1]) || (cnm && cnm.textContent) || (cimg && (cimg.getAttribute('alt') || cimg.getAttribute('title'))) || '').trim().slice(0, 40) };
     });
-    const ep = heading(doc, 'Equipment');
+    const ep = heading(doc, 'Equipment'), usedKeys = {};
     if (ep) ep.querySelectorAll('.equipment-card').forEach((card) => {
-      const img = card.querySelector('.art-frame img'), src = img ? (img.getAttribute('src') || '') : ''; if (!src) return;
-      seen[src] = (seen[src] || 0) + 1;                              // two pieces with the same art: told apart by their order on the page
-      const key = seen[src] > 1 ? src + '#' + seen[src] : src, ids = [], open = []; let inv = null;
+      const img = card.querySelector('.art-frame img'), src = img ? (img.getAttribute('src') || '') : '';
       const slots = Array.from(card.querySelectorAll('.slot-row .slot-btn'));
-      slots.forEach((btn, i) => {                                    // four positions per piece; the gear powers them from left to right (the others are \"standby\")
+      // A card is an equipment SLOT: its heading (\"Weapon\", \"Ring 2\", ...) is its identity, the same one Crystal Presets uses. The item in it is not: gear can be swapped
+      // and the crystals stay. The art is kept only as `art` (the old key), to read layouts saved before this and as the fallback when a card has no heading.
+      const info = Array.from(card.children).find((c) => !c.classList.contains('equip-left'));
+      let slotName = ((info && info.querySelector('strong')) || {}).textContent || '';
+      if (!slotName.trim()) { const al = slots.map((b) => b.getAttribute('aria-label') || '').find((a) => / position \d/i.test(a)); if (al) slotName = al.replace(/ position \d.*$/i, ''); }
+      slotName = slotName.trim();
+      const slug = slotName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      if (!src && !slug) return;
+      let art = ''; if (src) { seen[src] = (seen[src] || 0) + 1; art = seen[src] > 1 ? src + '#' + seen[src] : src; }   // two pieces with the same art: told apart by their order on the page
+      let key = slug ? 'slot:' + slug : art; usedKeys[key] = (usedKeys[key] || 0) + 1; if (usedKeys[key] > 1) key += '#' + usedKeys[key];
+      const ids = [], open = []; let inv = null;
+      slots.forEach((btn, i) => {                                    // four positions per slot; the gear powers them from left to right (the others are \"standby\")
         const oc = btn.getAttribute('onclick') || '';
         if (btn.classList.contains('filled')) { const u = /openConfirmUnequip\((\d+)\)/.exec(oc); if (u) ids.push(u[1]); }
         else { const p = /openPickerModal\((\d+)(?:\s*,\s*(\d+))?\)/.exec(oc); if (p) { if (inv == null) inv = p[1]; open.push({ pos: p[2] ? parseInt(p[2], 10) : i + 1, powered: !btn.classList.contains('standby') }); } }
       });
       const powered = slots.filter((b) => !b.classList.contains('standby')).length || slots.length;
-      const gnm = card.querySelector('.equipment-name, .item-name, .eq-name, .name, .title, h3, h4, strong'), glabel = String((img && (img.getAttribute('alt') || img.getAttribute('title'))) || (gnm && gnm.textContent) || '').trim().slice(0, 40);
-      cards.push({ key, label: /\.(webp|png|jpe?g|gif)$/i.test(glabel) ? '' : glabel, slotCount: powered, crystalIds: ids, equipmentInvId: inv, openSlots: open });   // slotCount: the positions the gear powers (a crystal on a dormant one does nothing)
+      const gnm = card.querySelector('.equipment-name, .item-name, .eq-name, .name, .title, h3, h4, strong'), glabel = slotName || String((img && (img.getAttribute('alt') || img.getAttribute('title'))) || (gnm && gnm.textContent) || '').trim().slice(0, 40);
+      cards.push({ key, art, label: /\.(webp|png|jpe?g|gif)$/i.test(glabel) ? '' : glabel, slotCount: powered, crystalIds: ids, equipmentInvId: inv, openSlots: open });   // slotCount: the positions the gear powers (a crystal on a dormant one does nothing)
     });
     return { intent: intentEl ? intentEl.value : '', catalog, cards };
   }
@@ -1486,16 +1507,9 @@ const BuildKit = (() => {
   }
   // takes the unequips first, then the equips (a crystal cannot go on while it is still linked); one retry for a crystal that is still linked
   // to gear that is not on. Never throws.
-  const picPath = (src) => String(src || '').replace(/#\d+$/, '').split('?')[0].replace(/^https?:\/\/[^/]+/, '').replace(/^\//, '');
-  async function gearNames() {                                       // picture -> gear name, from the inventory page (the crystals page has the picture only)
-    const m = {};
-    try { parseHtml(await netText('/inventory.php', { ttl: 60000, key: 'ma:inv-gearnames' })).querySelectorAll('.slot-box img[alt]').forEach((im) => { const a = (im.getAttribute('alt') || '').trim(), p = picPath(im.getAttribute('src')); if (a && p && !m[p]) m[p] = a; }); } catch (_) { /* labels fall back to the piece number */ }
-    return m;
-  }
   async function runDiff(st, diff, tail) {                              // tail: crystals to take off once the rest is done (the ones a restore frees again)
     let moves = 0; const notes = [];
-    const gn = await gearNames();
-    const label = (key) => { const i = st.cards.findIndex((x) => x.key === key), c = st.cards[i], n = (c && c.label) || gn[picPath(key)], d = /#(\d+)$/.exec(key); return n ? n + (d ? ' #' + d[1] : '') : 'gear piece ' + (i + 1); };   // never the picture's path
+    const label = (key) => { const i = st.cards.findIndex((x) => x.key === key), c = st.cards[i]; return (c && c.label) || 'slot ' + (i + 1); };   // the slot's name (\"Weapon\", \"Ring 2\"), never a picture's path
     const nm = (id) => { const c = st.catalog[String(id)]; return c ? (c.name || (typeof c.type === 'string' && c.type ? c.type.charAt(0).toUpperCase() + c.type.slice(1) + ' crystal' : 'crystal')) + (c.level ? ' Lv' + c.level : '') : 'crystal #' + id; };
     const plan = [...diff.unequip.map((id) => 'Take off ' + nm(id)), ...diff.equip.map((m) => 'Put ' + nm(m.id) + ' on ' + label(m.key)), ...(tail || []).map((id) => 'Take off ' + nm(id))];
     const base = Prog.sub('Crystals', plan); let k = 0; const tick = () => { if (base >= 0) Prog.go(base + k); k++; };   // every move is a step of the status bar
@@ -1532,6 +1546,8 @@ const BuildKit = (() => {
     },
     // the crystals on the gear that is on right now ({ gearKey: [crystalId] }), or null when the page could not be read
     async current() { try { return Kit.layoutOf((await loadCrystals()).cards); } catch (_) { return null; } },
+    // a layout remembered before crystals were keyed by slot, as slot keys (what is on the page now); one that is already by slot comes back as it is
+    async toSlots(layout) { try { return layout ? Kit.slotLayout(layout, (await loadCrystals()).cards).layout : layout; } catch (_) { return layout; } },
     async best() {
       try {
         const st = await loadCrystals(), cards = st.cards.filter((c) => c.slotCount > 0);
@@ -1547,13 +1563,17 @@ const BuildKit = (() => {
     async restore(snap, extra) {
       try {
         if (!snap || !snap.layout) return { ok: false, moves: 0, message: 'nothing to restore' };
-        let st = await loadCrystals(); const { wanted, skipped } = Kit.restoreWanted(snap.layout, st.cards);
-        const diff = Kit.layoutDiff(Kit.layoutOf(st.cards), wanted), gone = skipped.map((k) => (snap.labels && snap.labels[k]) || k);
+        let st = await loadCrystals();
+        const m = Kit.slotLayout(snap.layout, st.cards);                                   // a snapshot saved before slots was keyed by the gear's art: matched to the slot that shows it
+        const { wanted, skipped } = Kit.restoreWanted(m.layout, st.cards);
+        // A legacy snapshot that could not be matched fully says nothing about the slots it did not match: those are left exactly as they are (never emptied).
+        if (m.legacy && m.unmapped.length) st.cards.forEach((c) => { if (!(c.key in m.layout)) wanted[c.key] = (c.crystalIds || []).map(String); });
+        const diff = Kit.layoutDiff(Kit.layoutOf(st.cards), wanted), gone = skipped.concat(m.unmapped).map((k) => (snap.labels && snap.labels[k]) || k);
         let r = { ok: true, moves: 0, message: '' };
         const free = new Set((snap.free || []).map(String)), keep = new Set([].concat(...Object.values(wanted)).map(String));
         const tail = ((extra && extra.placed) || []).map(String).filter((id) => free.has(id) && !keep.has(id));   // were free before, so are freed again (a refusal is ignored)
         if (diff.unequip.length || diff.equip.length || tail.length) { r = await runDiff(st, diff, tail); st = r.st || st; }
-        if (gone.length) r.message = (r.message ? r.message + '; ' : '') + `${gone.join(', ')} not equipped: its crystals were left`;
+        if (gone.length) r.message = (r.message ? r.message + '; ' : '') + `${gone.join(', ')}: no matching equipment slot, its crystals were left`;
         r.skipped = gone; delete r.st; return r;
       } catch (e) { return { ok: false, moves: 0, message: (e && e.message) || String(e) }; }
     },
@@ -1794,7 +1814,7 @@ const Presets = (() => {
     // over your change. gear / pets / crystals each only lose their own part; when nothing is left to put back, the memory goes.
     touched(owner) {
       const o = Origin.get(); if (!o || capturing) return;
-      const parts = { 'gear-presets': ['sel', 'crystals'], 'pet-presets': ['sel'], 'build-engine': ['sel', 'crystals'], 'crystal-presets': ['crystals'] }[owner] || ['sel', 'crystals', 'moves'];
+      const parts = { 'gear-presets': ['sel'], 'pet-presets': ['sel'], 'build-engine': ['sel'], 'crystal-presets': ['crystals'] }[owner] || ['sel', 'crystals', 'moves'];
       parts.forEach((k) => { if (k === 'moves') o.moves = []; else o[k] = null; }); if (parts.includes('crystals')) o.placed = [];
       if (!o.sel && !o.crystals && !(o.moves || []).length) { Origin.clear(); log('📌 you changed your build yourself, so the automator will not put the old one back over it', 'info'); }
       else { originStore.set(o); log(`📌 you changed ${parts.map((k) => ({ sel: 'gear + pets', crystals: 'crystals', moves: 'sigils' }[k])).join(' + ')} yourself, so that part will not be put back`, 'info'); }
@@ -1950,7 +1970,8 @@ const Presets = (() => {
       if (o.crystals && !o.crystalsLeft && !(o.placed || []).length && !force) { o.crystals = null; originStore.set(o); }   // never moved by this automator: nothing to put back
       if (o.crystals && o.crystalsLeft && !force) {
         const now = await BuildKit.crystals.current(), norm = (l) => JSON.stringify(Object.keys(l || {}).sort().map((k) => [k, (l[k] || []).map(String).sort()]));
-        if (now && norm(now) !== norm(o.crystalsLeft)) { o.crystals = null; o.placed = []; originStore.set(o); log('📌 your crystals are not what the automator left, so they were moved by you: they stay as they are', 'info'); }
+        const left = Object.keys(o.crystalsLeft).some((k) => k.indexOf('slot:') !== 0) ? await BuildKit.crystals.toSlots(o.crystalsLeft) : o.crystalsLeft;   // (remembered before slots: matched by art)
+        if (now && norm(now) !== norm(left)) { o.crystals = null; o.placed = []; originStore.set(o); log('📌 your crystals are not what the automator left, so they were moved by you: they stay as they are', 'info'); }
       }
       // The build on now is not the one this automator left (you changed it while it was paused / idle / the page was closed): leave it alone.
       if (o.sel && o.left && o.probe && !force) {
@@ -3059,7 +3080,7 @@ Object.assign(Loot, (() => {
     const counted = (label, fn, total) => { let n = 0; Work.set('scan', label, 0, total); return (j) => fn(j).finally(() => Work.set('scan', label, ++n, total)); };
     const all = (t) => [...new Set([...(ins.v[t] || []), ...(ins.ended[t] || [])])];
     // closed = on the Clears list and not open any more. The game deletes a closed dungeon as soon as another one of the same type closes and auto-loots what is left
-    // in it (guild_dungeon.php: "Dungeon Closure Rule"), so these corpses cannot be stashed: Loot.closedFirst spends them at once.
+    // in it (guild_dungeon.php: "Dungeon Closure Rule"), so these corpses cannot be stashed: the level-up plan (oldestPlan) takes them FIRST.
     const isClosed = (t, inst) => (ins.ended[t] || []).map(String).includes(String(inst)) && !(ins.v[t] || []).map(String).includes(String(inst));
     const push = (rows, inst, loc, isBoss, dtype) => rows.forEach((r) => { LootScan.learn({ name: r.name, kind: 'dungeon', dtype, locationId: loc, boss: isBoss, id: r.dgmid, instanceId: inst }); out.push({ key: `dungeon:${inst}:${r.dgmid}`, kind: 'dungeon', dtype, area: dtype === 'hard' ? 'castle' : dtype === 'crucible' ? 'cube' : 'shadow', monsterId: r.dgmid, instanceId: inst, locationId: loc, name: r.name, nameLow: r.name.toLowerCase(), isBoss, icon: r.icon, userDamage: null, needsLoot: true, expPerDmg: r.expPerDmg, closed: isClosed(dtype, inst) }); });
     const hard = all('hard'), pinSets = await Dungeons.pool(hard, (id) => Dungeons.pins(id), 3), jobs = [];
@@ -3094,7 +3115,7 @@ Object.assign(Loot, (() => {
   }
 
   /* ---- age, from the corpse itself (no history needed): a wave corpse that expires sooner is older; dungeon ids only go up (instance, then room mob). Waves
-   * count as older than dungeon corpses: they are the ones that despawn. (A CLOSED dungeon's corpses do not stay either: see closedFirst.) ---- */
+   * count as older than dungeon corpses: they are the ones that despawn. (A CLOSED dungeon's corpses do not stay either: oldestPlan puts them before all of these.) ---- */
   const nz = (x) => Number(x) || 0;
   const ageOrder = (a, b) => (a.kind === b.kind
     ? (a.kind === 'wave' ? (a.expire > 0 ? a.expire : Infinity) - (b.expire > 0 ? b.expire : Infinity) || nz(a.monsterId) - nz(b.monsterId) : nz(a.instanceId) - nz(b.instanceId) || nz(a.monsterId) - nz(b.monsterId))
@@ -3147,10 +3168,13 @@ Object.assign(Loot, (() => {
       }, 4);
     } finally { Work.clear('scan'); st.estimating = false; UI.dirty('loot'); }
   }
-  // The corpses that cover the EXP gap, OLDEST first: a wave corpse that expires sooner goes before one that keeps, then older dungeon corpses. The ones about to be lost are
-  // spent first, whatever the mob (5 Drakzareth and 4 Titan: whichever are older). The 15% margin covers estimates that run low; pass() stops at the level-up anyway.
+  // The corpses that cover the EXP gap. CLOSED-dungeon corpses come first (the game deletes a closed dungeon and auto-loots what is left, so they cannot wait), oldest first;
+  // if they do not cover the gap the rest follow (dungeon + normal), OLDEST first: a wave corpse that expires sooner goes before one that keeps, then older dungeon corpses.
+  // The ones about to be lost are spent first, whatever the mob (5 Drakzareth and 4 Titan: whichever are older). The 15% margin covers estimates that run low; pass() stops
+  // at the level-up anyway.
+  const isClosedRow = (r) => r.kind === 'dungeon' && !!r.closed;
   function oldestPlan(known, needed) {
-    const pool = known.slice().sort((a, b) => ageOrder(a.r, b.r)), plan = []; let sum = 0;
+    const pool = known.slice().sort((a, b) => (isClosedRow(a.r) ? 0 : 1) - (isClosedRow(b.r) ? 0 : 1) || ageOrder(a.r, b.r)), plan = []; let sum = 0;
     for (const p of pool) { plan.push(p.r); sum += p.est; if (sum >= needed * 1.15) break; }
     return plan;
   }
@@ -3158,10 +3182,12 @@ Object.assign(Loot, (() => {
   function nextPlan() {
     const need = expNeeded(), rows = st.rows.filter((r) => r.needsLoot !== false && !blocked(r) && r.est > 0), total = rows.reduce((n, r) => n + r.est, 0);
     const levels = Math.max(0, Number(cfg.tasks.graveyard.keepLevels) || 0), m = Core.me.get(), max = m && m.exp && m.exp.max > 0 ? m.exp.max : 0;
-    if (!(need > 0)) return { ok: false, need: 0, picks: [], pickSum: 0, total, all: rows.length, allowance: 0, levels, armed: false };
+    const cl = rows.filter(isClosedRow), closed = { n: cl.length, exp: cl.reduce((n, r) => n + r.est, 0) };   // corpses of closed dungeons that still give EXP
+    if (!(need > 0)) return { ok: false, need: 0, picks: [], pickSum: 0, total, all: rows.length, allowance: 0, levels, armed: false, closed };
     const allowance = levels > 0 ? need + (levels - 1) * max : 0;       // what `levels` level-ups cost: the one you need now, the others at today's level cost
     const picks = total >= need ? oldestPlan(rows.map((r) => ({ r, est: r.est })), need) : [];
-    return { ok: true, need, picks, pickSum: picks.reduce((n, r) => n + r.est, 0), total, all: rows.length, allowance, levels, armed: total >= need && total > allowance };
+    // armed = the next potion becomes a loot: the corpses can give the level-up AND (a closed dungeon has corpses waiting, or they are worth more than the stash limit)
+    return { ok: true, need, picks, pickSum: picks.reduce((n, r) => n + r.est, 0), total, all: rows.length, allowance, levels, armed: total >= need && (closed.n > 0 || total > allowance), closed };
   }
   async function buildPlan(rows) {
     await syncMe(); const needed = expNeeded(); if (!(needed > 0)) return [];
@@ -3243,36 +3269,6 @@ Object.assign(Loot, (() => {
       st.rows = st.rows.filter((r) => r.needsLoot !== false);
     } finally { st.claiming.delete(ck); UI.dirty('loot'); }
   }
-  /* CLOSED DUNGEONS FIRST. A closed dungeon (Shadowbridge, Castle, Cube) is deleted as soon as another dungeon of the same type closes, and whatever is still unlooted in
-   * it is auto-looted by the game then (guild_dungeon.php: "Dungeon Closure Rule"). Keeping those corpses for a later level-up is therefore pointless, so they are looted
-   * first, oldest first, whatever the stash limit says and without waiting for a level-up. Only corpses the last scan marked `closed` (their instance is on the Clears list
-   * and no longer open), and only ones that still give EXP (an out-levelled corpse, est 0, is left alone like everywhere else; unknown est is looted). Open dungeons and
-   * wave corpses keep the stash rules. Returns { claimed, exp, left }. */
-  async function closedFirst() {
-    const none = { claimed: 0, exp: 0, left: 0 };
-    if (!Kernel.isOn('loot') || !Tab.isMain() || st.scanning || st.looting || st.clearing) return none;
-    const todo = () => st.rows.filter((r) => r.kind === 'dungeon' && r.closed && r.needsLoot !== false && r.est !== 0 && !blocked(r)).sort(ageOrder);
-    const rows = todo(); if (!rows.length) return none;
-    st.looting = true; UI.dirty('loot');
-    let claimed = 0, exp = 0, dropped = 0, failed = 0, n = 0;
-    log(`🪦 ${rows.length} corpse${rows.length === 1 ? '' : 's'} in closed dungeons — looting ${rows.length === 1 ? 'it' : 'them'} first (the game auto-loots them when the next dungeon of that type closes)`, 'info');
-    try {
-      Work.set('scan', 'Looting closed dungeons', 0, rows.length);
-      for (const row of rows) {
-        if (!Tab.isMain() || !Run.tasksOn() || Guard.isFaulted()) break;                       // Stop pressed, another tab took over, or the site is signed out / down
-        const res = await claim(row); n++;
-        Work.set('scan', 'Looting closed dungeons', n, rows.length);
-        if (res.ok) { claimed++; exp += res.expDelta; st.rows = st.rows.filter((x) => x.key !== row.key); }
-        else if (res.skipped) { dropped++; st.rows = st.rows.filter((x) => x.key !== row.key); }
-        else if (res.retry) { log('⚠️ could not check a closed-dungeon corpse (page did not load) — stopping, the next check tries again', 'warn'); break; }
-        else failed++;
-        UI.dirty('loot'); await sleep(cfg.autoLoot.claimGapMs ?? 250);
-      }
-    } finally { Work.clear('scan'); st.looting = false; UI.dirty('loot'); }
-    if (exp > 0) await syncMe();
-    if (claimed || dropped || failed) log(`🪦 closed dungeons: looted ${claimed}${exp ? ` (+${fmtNum(exp)} EXP)` : ''}${dropped ? ` · ${dropped} already gone / looted` : ''}${failed ? ` · ${failed} refused (retried later)` : ''}`, claimed ? 'ok' : 'info');
-    return { claimed, exp, left: todo().length };
-  }
   async function onStamStall() {
     if (!lootOn() || !Kernel.isOn('loot') || !Tab.isMain()) return;
     if (st.scanning || st.looting || st.clearing || Date.now() - st.lastStuckAt < 15000) return;
@@ -3280,8 +3276,10 @@ Object.assign(Loot, (() => {
     log('⏸️ out of stamina and no potion — checking the graveyard for loot', 'info');
     await scan(); await pass();
   }
-  // Graveyard: before a stamina potion, if the corpses are worth MORE than its level limit, the next potion becomes a loot: the oldest corpses that cover the next level-up are
-  // looted (the level-up refills stamina for free). Under the limit nothing happens: the corpses are saved and the potion is used as usual. True when the level rose.
+  // Graveyard: before a stamina potion, if corpses of a CLOSED dungeon are waiting (the game auto-loots those when the next dungeon of that type closes), or the corpses are worth
+  // MORE than the level limit, the next potion becomes a loot: the corpses that cover the next level-up are looted, closed-dungeon ones first and then the rest (dungeon + normal),
+  // oldest first, and it stops as soon as the level rises (which refills stamina for free). Otherwise nothing happens: the corpses are saved and the potion is used as usual.
+  // True when the level rose.
   // After a miss it waits 5 minutes before trying again, so a low bar never turns into a graveyard check on every swing.
   async function levelUpFirst() {
     if (!graveyardOn() || !Kernel.isOn('loot') || !Tab.isMain()) return false;
@@ -3289,7 +3287,9 @@ Object.assign(Loot, (() => {
     if (!st.rows.length || Date.now() - st.lastScanAt > 10 * 60000) await scan();
     const P = nextPlan(); if (!P.armed) return false;                       // under the limit: saved for later, the potion goes as usual
     st.tryAt = Date.now();
-    log(`🪦 corpses are worth over ${P.levels > 0 ? P.levels + ' level-up' + (P.levels === 1 ? '' : 's') : 'the next level-up'} — looting the oldest instead of a potion`, 'info');
+    log(P.closed && P.closed.n
+      ? `🪦 ${P.closed.n} corpse${P.closed.n === 1 ? '' : 's'} in closed dungeons — looting ${P.closed.n === 1 ? 'it' : 'them'} first (plus others if needed) for the level-up instead of a potion`
+      : `🪦 corpses are worth over ${P.levels > 0 ? P.levels + ' level-up' + (P.levels === 1 ? '' : 's') : 'the next level-up'} — looting the oldest instead of a potion`, 'info');
     const up = await pass();
     if (up) st.tryAt = 0; else log('🪦 the corpses did not give the level-up — a potion it is', 'info');
     return up;
@@ -3297,7 +3297,9 @@ Object.assign(Loot, (() => {
   // "Loot now": always look first (the rows are only as fresh as the last scan), then claim
   async function scanAndPass() { if (st.clearing) return; await scan(true); await pass(); }
   const ledgerInfo = () => { const c = { lootable: 0, unverified: 0, looted: 0, gone: 0, foreign: 0 }; Object.values(led).forEach((e) => { c[e.state] = (c[e.state] || 0) + 1; }); return c; };
-  return { onStamStall, levelUpFirst, closedFirst, nextPlan, scan, ageOrder, pass, scanAndPass, blocked, expNeeded, waiting: () => Object.values(led).filter(isLive), ledgerInfo, state: st, estimate, claimOne: async (row) => { const r = await claim(row); if (r.ok) { st.rows = st.rows.filter((x) => x.key !== row.key); UI.dirty('loot'); } return r; } };
+  // Corpses of closed dungeons that still give EXP (what the next level-up takes first), from the last scan: { n, exp }
+  const closedWaiting = () => nextPlan().closed;
+  return { onStamStall, levelUpFirst, closedWaiting, nextPlan, scan, ageOrder, pass, scanAndPass, blocked, expNeeded, waiting: () => Object.values(led).filter(isLive), ledgerInfo, state: st, estimate, claimOne: async (row) => { const r = await claim(row); if (r.ok) { st.rows = st.rows.filter((x) => x.key !== row.key); UI.dirty('loot'); } return r; } };
 })());
 
 /* ===================================================================================================================
@@ -4314,9 +4316,10 @@ Object.assign(Farm, (() => {
  *   Battle Pass       the hunt on /battle_pass.php (Lizardman Flamecaster / Shadowclaw by default) the same way.
  *   Merchant          buys the weekly-restock gold items (and Damon's weekly offers) once per server week (resets Sunday 00:00 server time).
  *   Graveyard         two settings: keep a stash of EXP corpses worth N level-ups (default 5) and check every N days (default 1; also right after a Cube run, and as soon
- *                     as a closed dungeon turns up that the last check did not cover). A check scans, then loots the corpses of CLOSED dungeons first (the game deletes a closed
- *                     dungeon when the next one of that type closes and auto-loots what is left), oldest first, whatever the stash says; out-levelled (0 EXP) corpses are left alone.
- *                     Corpses of open dungeons and waves are kept for the next level-up (Loot.levelUpFirst). The EXP-needed auto-loot on a stamina stall stays as it was.
+ *                     as a closed dungeon turns up that the last check did not cover). A check only scans. The next time a stamina potion is needed, the potion becomes a level-up
+ *                     loot when a CLOSED dungeon has corpses (the game deletes a closed dungeon when the next one of that type closes and auto-loots what is left), or when the
+ *                     corpses are worth more than the stash: closed-dungeon corpses are taken first, then the rest (dungeon + normal) oldest first, and it stops at the level-up;
+ *                     out-levelled (0 EXP) corpses are left alone. The EXP-needed auto-loot on a stamina stall uses the same order.
  *   Extraction        raises shadows from one dead Grakthar gate mob type you pick (a General or a normal mob). Needs only the corpse: no join, no kill. Remembers the
  *                     ids of the chosen mob while they live, checks each corpse's battle page, POSTs the extraction; stops when the day's attempts are used
  *                     and tries again every 10 min (a refused try costs nothing); skips a mob type the game refuses (until Retry skipped types).
@@ -4729,7 +4732,7 @@ const Battle = (() => {
   return { tick, parseQuest };
 })();
 
-const Graveyard = (() => {                                              // the task: a full scan that keeps the corpse list and EXP estimates fresh, every N days, right after a Cube run, and as soon as a dungeon is seen closed. Corpses of an OPEN dungeon / a wave are not looted here: they are spent on the next level-up (Loot.levelUpFirst), oldest first. Corpses of a CLOSED dungeon are looted at once (Loot.closedFirst): the game deletes a closed dungeon when the next one of that type closes and auto-loots what is left
+const Graveyard = (() => {                                              // the task: a full scan that keeps the corpse list and EXP estimates fresh, every N days, right after a Cube run, and as soon as a dungeon is seen closed. Nothing is looted here: the corpses are spent on the next level-up instead of a stamina potion (Loot.levelUpFirst), CLOSED-dungeon corpses first (the game deletes a closed dungeon when the next one of that type closes and auto-loots what is left), then the rest oldest first
   const setInfo = (p) => Tasks.info('graveyard', p);
   const DAY = 86400000, RETRY_MS = 20 * 60000, TYPES = ['easy', 'hard', 'crucible'];
   const trig = Core.store(ID + '-graveyard-trigger', { def: { lastRunAt: 0, cubeDue: false, closedDue: false, seen: [], line: '' } });   // lastRunAt: the last finished check; cubeDue: a Cube run ended and its corpses are not scanned yet; closedDue: a closed dungeon the last check did not know turned up; seen: the closed dungeon ids the last check covered; line: the result shown while waiting
@@ -4740,7 +4743,7 @@ const Graveyard = (() => {                                              // the t
   const closedIds = (ins) => [].concat(...TYPES.map((t) => ((ins && ins.ended) || {})[t] || [])).map(String);   // the Clears list: closed dungeons whose corpses can still be looted (the Failed ones have none)
   let working = false;                                                  // a check is under way: its own list reads must not ask for another one
   // Every read of the dungeon list calls this (Dungeons.instances). A closed dungeon the last check did not cover = a check is due now, not in up to a day: the game deletes
-  // a closed dungeon (and auto-loots it) as soon as another of that type closes. The first read after a fresh start covers every closed dungeon, so what is already waiting is looted too.
+  // a closed dungeon (and auto-loots it) as soon as another of that type closes. The first read after a fresh start covers every closed dungeon, so what is already waiting is known too.
   function noteClosed(ins) {
     try {
       if (working || !cfg.tasks.graveyard.enabled || !ins || !ins.grid) return;
@@ -4758,18 +4761,17 @@ const Graveyard = (() => {                                              // the t
     const wasCube = !!t.cubeDue, wasClosed = !!t.closedDue; if (wasCube || wasClosed) save({ cubeDue: false, closedDue: false });  // cleared as the scan starts: a Cube run that ends while it is under way owes the next one
     log(`🪦 graveyard check — ${wasCube ? 'a Cube run ended' : wasClosed ? 'a dungeon is closed' : 'the interval is up'}`, 'info');
     setInfo({ state: 'run', line: 'scanning the whole graveyard…' });
-    working = true; let got = { claimed: 0, exp: 0, left: 0 }, covered = null;
+    working = true; let covered = null;
     try {
       // the closed dungeons this check covers = the list as it is BEFORE the scan: one that closes while the scan / loot runs is not marked covered, so it gets its own check
       try { if (typeof Dungeons.instances === 'function') { const pre = await Dungeons.instances(true); if (pre && pre.grid) covered = closedIds(pre); } } catch (_) { /* no list: nothing is marked covered */ }
       const t0 = Date.now(); await Loot.scan(true);                       // looks first: the rows (and which of them are in a closed dungeon) are only as fresh as this scan
       if (!(Loot.state.lastScanAt >= t0)) { if (wasCube || wasClosed) save({ cubeDue: wasCube, closedDue: wasClosed }); setInfo({ state: 'warn', line: 'could not scan the graveyard — trying again later' }); return RETRY_MS; }   // signed out / site down / stopped: it picks up again
-      setInfo({ state: 'run', line: 'looting the closed dungeons…' });
-      got = await Loot.closedFirst();                                     // closed dungeons first: everything else stays for the next level-up
+      // (nothing is looted here: closed-dungeon corpses are the first the next level-up takes, see Loot.levelUpFirst)
       if (covered) save({ seen: covered });
     } finally { working = false; }
     const P = Loot.nextPlan(), core = P.ok ? plural(P.all, 'EXP corpse') + ' · ' + String(gyText(P)).replace(/^\S+ /, '') : 'scanned · could not read your EXP';
-    const line = (got.claimed ? `looted ${plural(got.claimed, 'closed-dungeon corpse')}${got.exp ? ' (+' + fmtNum(got.exp) + ' EXP)' : ''}${got.left ? ', ' + got.left + ' left' : ''} · ` : '') + core;
+    const cw = Loot.closedWaiting(), line = (cw && cw.n ? `${plural(cw.n, 'closed-dungeon corpse')} (${fmtNum(cw.exp)} EXP) used first at the next level-up · ` : '') + core;
     save({ lastRunAt: Date.now(), line });
     setInfo({ state: P.ok ? 'ok' : 'warn', line });
     return gapMs();
@@ -5120,7 +5122,7 @@ Object.assign(Tasks, (() => {
   define({ id: 'guild', name: 'Adventure Guild', icon: '📜', desc: 'Kill quests: finish, accept, auto-farm the kills', every: () => mins(cfg.tasks.guild.everyMin, 5), enabled: () => !!cfg.tasks.guild.enabled, tick: Guild.tick });
   define({ id: 'bp', name: 'Battle Pass', icon: '🎫', desc: 'The hunt of the pass, auto-farmed', every: () => mins(cfg.tasks.bp.everyMin, 10), enabled: () => !!cfg.tasks.bp.enabled, tick: Battle.tick });
   define({ id: 'merchant', name: 'Merchant', icon: '🛒', desc: 'Buys the weekly restock once per server week', every: () => mins(cfg.tasks.merchant.everyMin, 30), enabled: () => !!cfg.tasks.merchant.enabled, tick: Merchant.tick });
-  define({ id: 'graveyard', name: 'Corpse stash', icon: '🪦', desc: 'Keeps EXP corpses for your next level-ups; past the limit, loots one instead of a potion. Closed dungeons (Shadowbridge, Castle, Cube) are looted first, as soon as they close', every: () => 6 * 3600000, enabled: () => !!cfg.tasks.graveyard.enabled, tick: Graveyard.tick });
+  define({ id: 'graveyard', name: 'Corpse stash', icon: '🪦', desc: 'Keeps EXP corpses for your next level-ups. The next time a stamina potion is needed, corpses of a closed dungeon (Shadowbridge, Castle, Cube) are looted for the level-up instead, closed ones first, until the level rises; past the limit the same happens without a closed dungeon', every: () => 6 * 3600000, enabled: () => !!cfg.tasks.graveyard.enabled, tick: Graveyard.tick });
   define({ id: 'extract', name: 'Extraction', icon: '☠️', desc: 'Raises shadows from dead Grakthar gate monsters: no join or kill needed', every: () => mins(cfg.tasks.extract.everyMin, 5), enabled: () => !!cfg.tasks.extract.enabled, tick: Extract.tick });
   define({ id: 'pvp.solo', name: 'PvP · Solo', icon: '⚔️', group: 'pvp', desc: 'placeholder — plug your PvP module in', placeholder: true, enabled: () => !!cfg.tasks.pvp.solo.enabled });
   define({ id: 'pvp.team', name: 'PvP · Team', icon: '🛡️', group: 'pvp', desc: 'placeholder — plug your PvP module in', placeholder: true, enabled: () => !!cfg.tasks.pvp.team.enabled });
@@ -6001,7 +6003,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
         setOn: (v) => { T.bp.enabled = v; if (v) Tasks.poke('bp'); else Farm.drop('bp'); }, action: check('bp', 'Check now') }),
       taskRow({ key: 'merchant', icon: '🛒', title: 'Merchant', tip: 'Weekly restock · resets Sunday 00:00 server', on: T.merchant.enabled, line: taskText('merchant', T.merchant.enabled) || 'Weekly restock · resets Sunday 00:00 server',
         setOn: (v) => { T.merchant.enabled = v; if (v) Tasks.poke('merchant'); }, action: { icon: '↻', tip: ms.done ? 'Recheck' : 'Buy now', fn: () => { Merchant.reset(); Tasks.poke('merchant'); draw(); } } }),
-      taskRow({ key: 'graveyard', icon: '🪦', title: 'Corpse stash', tip: 'Keeps EXP corpses for your next level-ups. Past this many levels\' worth, the next potion is looted instead. Corpses of a closed dungeon are looted first: the game auto-loots them when the next dungeon of that type closes', on: gt.enabled,
+      taskRow({ key: 'graveyard', icon: '🪦', title: 'Corpse stash', tip: 'Keeps EXP corpses for your next level-ups. Past this many levels\' worth, the next potion is looted instead. So is the next potion whenever a closed dungeon has corpses: those are looted first (then others if needed) until the level rises, because the game auto-loots them when the next dungeon of that type closes', on: gt.enabled,
         line: (gt.enabled ? `keeping ${gt.keepLevels} level${gt.keepLevels === 1 ? '' : 's'}` : 'Keeps EXP corpses for your next level-ups') + (taskText('graveyard', gt.enabled) ? ' · ' + taskText('graveyard', gt.enabled) : ''),
         setOn: (v) => { gt.enabled = !!v; if (v) Tasks.poke('graveyard'); }, action: { icon: '📈', tip: Loot.state.looting ? 'Looting…' : 'Level up now', fn: () => { Loot.scanAndPass().then(() => draw()); draw(); } },
         body: () => [h('div', { class: 'ma-sr-o tm', style: { margin: 0 } }, opt('Keep a stash of', num(() => gt.keepLevels, (n) => { gt.keepLevels = Math.round(n); }, { min: 0, max: 50, unit: 'levels', parse: parseFloat }))), gNext ? note(gNext) : null] }),
