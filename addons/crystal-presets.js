@@ -15,13 +15,11 @@
    *
    * A few things about the underlying page shape this in:
    *
-   * - Equipment pieces are identified here by their ICON image, not
-   *   equipment_inv_id. The id is only visible in the DOM via an EMPTY
-   *   slot's onclick="openPickerModal(id)" — a fully-filled card has no
-   *   empty slot button, so no id is exposed anywhere on it. The icon is
-   *   always rendered regardless of fill state, so it's the one thing we
-   *   can reliably key on. The actual id gets resolved live, right when
-   *   it's needed to equip something.
+   * - Crystals are linked to EQUIPMENT SLOTS (Weapon, Helmet, Armor, ... Ring 2, Class Weapon), not to the item that happens to
+   *   sit in a slot, so gear can be swapped without touching them. The slot is therefore the identity of a card ("slot:weapon");
+   *   the item's icon is only kept for display. (Presets saved by the older icon-based version are matched to a slot the first
+   *   time the panel opens, wherever that icon is still sitting.) The slot id the server wants is only visible on an EMPTY
+   *   position's onclick="openPickerModal(slotId, position)", so it is read live right when it's needed.
    *
    * - A crystal can't be equipped anywhere while it's still linked
    *   elsewhere, and equip/unequip don't take a slot index (the server
@@ -359,16 +357,28 @@
     if (!panel) return [];
     return Array.from(panel.querySelectorAll('.equipment-card')).map((card) => {
       const artImg = card.querySelector('.art-frame img');
-      const key = artImg ? artImg.src : null;
+      const icon = artImg ? artImg.src : null;
       const slotBtns = Array.from(card.querySelectorAll('.slot-row .slot-btn'));
-      const crystalIds = [], openSlots = [];
+      // A card is an equipment SLOT: its heading ("Weapon", "Ring 2", ...) is the stable identity; the item in it is not.
+      const info = Array.from(card.children).find((c) => !c.classList.contains('equip-left'));
+      let label = ((info && info.querySelector('strong')) || {}).textContent || '';
+      if (!label.trim()) {
+        const al = slotBtns.map((b) => b.getAttribute('aria-label') || '').find((a) => / position \d/i.test(a));
+        if (al) label = al.replace(/ position \d.*$/i, '');
+      }
+      label = label.trim();
+      const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      const key = slug ? 'slot:' + slug : icon;   // (no heading at all: fall back to the icon, as before)
+      const crystalIds = [], crystals = [], openSlots = [];
       let emptyEquipmentInvId = null;
       slotBtns.forEach((btn, i) => {
         const onclick = btn.getAttribute('onclick') || '';
-        if (btn.classList.contains('filled')) {
-          const m = /openConfirmUnequip\((\d+)\)/.exec(onclick);
-          if (m) crystalIds.push(m[1]);
-        } else {
+        const um = /openConfirmUnequip\((\d+)\)/.exec(onclick);
+        if (um) {
+          crystalIds.push(um[1]);
+          const im = btn.querySelector('img');
+          crystals.push({ id: um[1], pos: i + 1, image: im ? im.src : '', name: im ? (im.alt || im.title || '') : '', powered: !btn.classList.contains('standby') });
+        } else if (!btn.classList.contains('filled')) {
           const m = /openPickerModal\((\d+)(?:\s*,\s*(\d+))?\)/.exec(onclick);
           if (m) {
             if (emptyEquipmentInvId == null) emptyEquipmentInvId = m[1];
@@ -377,9 +387,15 @@
         }
       });
       const poweredCount = slotBtns.filter((b) => !b.classList.contains('standby')).length;
-      return { key, slotCount: slotBtns.length, poweredCount: poweredCount || slotBtns.length, crystalIds, equipmentInvId: emptyEquipmentInvId, openSlots };
+      return { key, icon, label, slotCount: slotBtns.length, poweredCount: poweredCount || slotBtns.length, crystalIds, crystals, equipmentInvId: emptyEquipmentInvId, openSlots };
     }).filter((e) => e.key);
   }
+  const slotLabelOf = (item) => item.label || (String(item.key).indexOf('slot:') === 0
+    ? String(item.key).slice(5).replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Equipment');
+  const itemIcon = (item, snap) => {
+    const e = (snap || []).find((x) => x.key === item.key);
+    return (e && e.icon) || item.icon || (String(item.key).indexOf('slot:') === 0 ? '' : item.key);
+  };
   // the open position a crystal should go to: a powered one first (the leftmost), else any open one
   const pickOpenSlot = (eq) => (eq && eq.openSlots && (eq.openSlots.find((o) => o.powered) || eq.openSlots[0])) || null;
 
@@ -415,7 +431,7 @@
     }
     const items = snap
       .filter((e) => e.crystalIds.length)
-      .map((e) => ({ key: e.key, crystalIds: e.crystalIds.slice() }));
+      .map((e) => ({ key: e.key, icon: e.icon, label: e.label, crystalIds: e.crystalIds.slice() }));
     if (!items.length) {
       notify('Nothing is currently linked in ' + BUILD_LABEL[build] + ' — nothing to capture.', false);
       return;
@@ -461,7 +477,7 @@
       const total = toUnequip.length + toEquip.length;
 
       if (!total) {
-        say(skippedOrphans ? 'Already matches (ignoring gear no longer equipped).' : 'Already matches this preset.', true);
+        say(skippedOrphans ? 'Already matches (ignoring saved slots that were not found).' : 'Already matches this preset.', true);
         return;
       }
 
@@ -500,7 +516,7 @@
 
       say(
         skippedOrphans
-          ? 'Preset restored. ' + skippedOrphans + ' saved slot(s) skipped (gear not currently equipped).'
+          ? 'Preset restored. ' + skippedOrphans + ' saved slot(s) skipped (not found on this page).'
           : 'Preset "' + preset.name + '" restored.',
         true
       );
@@ -593,7 +609,7 @@
       }
 
       if (ids.length) {
-        workingItems.push({ key: eq.key, crystalIds: ids });
+        workingItems.push({ key: eq.key, icon: eq.icon, label: eq.label, crystalIds: ids });
         assignedCount++;
       }
     });
@@ -706,23 +722,29 @@
     const style = document.createElement('style');
     style.textContent = `
 
-      .pcp-current { padding:12px 14px; margin-bottom:14px; border-radius:16px;
+      .pcp-current { padding:9px 10px 10px; margin-bottom:12px; border-radius:16px;
         background:linear-gradient(180deg,#1b2848,#121b33); border:1px solid rgba(110,168,255,.45);
         box-shadow:0 10px 24px rgba(0,0,0,.4), inset 0 0 0 1px rgba(110,168,255,.10); }
-      .pcp-current-head { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+      .pcp-current-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
       .pcp-current-badge { font-size:10px; font-weight:800; letter-spacing:.06em; text-transform:uppercase;
         color:#cfe0ff; background:rgba(110,168,255,.18); border:1px solid rgba(110,168,255,.5);
         border-radius:999px; padding:2px 9px; }
       .pcp-current-sub { font-size:12px; color:#9caad0; }
-      .pcp-current-line { display:flex; gap:10px; align-items:flex-start; padding:7px 0; border-top:1px solid rgba(255,255,255,.06); }
-      .pcp-current-label { flex:0 0 100px; font-size:12px; font-weight:700; color:#9caad0; padding-top:5px; }
-      .pcp-current-line.active .pcp-current-label { color:#8ee6a8; }
-      .pcp-current-icons { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
-      .pcp-current-icons img { width:28px; height:28px; border-radius:7px; object-fit:cover;
+      .pcp-current-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; }
+      .pcp-current-tile { min-width:0; padding:7px 8px 8px; border-radius:12px; background:rgba(8,12,24,.45);
+        border:1px solid rgba(255,255,255,.06); }
+      .pcp-current-tile.active { border-color:rgba(46,204,113,.45); }
+      .pcp-current-th { display:flex; align-items:center; gap:6px; margin-bottom:6px; min-height:22px; }
+      .pcp-current-label { flex:1 1 auto; min-width:0; font-size:12px; font-weight:700; color:#cfd8f7;
+        white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .pcp-current-tile.active .pcp-current-label { color:#8ee6a8; }
+      .pcp-current-count { font-size:11px; color:#9caad0; }
+      .pcp-current-icons { display:flex; flex-wrap:wrap; gap:3px 8px; align-items:center; }
+      .pcp-current-grp { display:inline-flex; gap:2px; }
+      .pcp-current-icons img { width:24px; height:24px; border-radius:6px; object-fit:cover;
         border:1px solid rgba(255,255,255,.10); background:#0d1322; }
-      .pcp-current-none { font-size:12px; color:#7d8bb0; padding-top:5px; }
-      .pcp-current-line .pcp-btn { margin-left:auto; padding:5px 10px; font-size:12px; flex:0 0 auto; }
-      .pcp-current-icons { flex:1 1 auto; }
+      .pcp-current-none { font-size:12px; color:#7d8bb0; }
+      .pcp-current-th .pcp-btn { padding:3px 9px; font-size:11px; flex:0 0 auto; }
       .pcp-target-sel { max-width:130px; }
       .pcp-row { display:flex; justify-content:space-between; align-items:center; gap:12px;
         padding:12px; background:#11192d; border:1px solid rgba(255,255,255,.06);
@@ -1048,7 +1070,7 @@
   }
 
 
-  // ---------- "Current" card: what is linked right now, in all three quicksets ----------
+  // ---------- "Current" card: what is linked to the equipment slots right now, in all three quicksets ----------
   let currentRun = 0;
   async function renderCurrentCard(forceRefresh = false) {
     const box = document.getElementById('pcpCurrent');
@@ -1058,47 +1080,79 @@
     const card = document.createElement('div');
     card.className = 'pcp-current';
     card.innerHTML = '<div class="pcp-current-head"><span class="pcp-current-badge">Current</span>' +
-      '<span class="pcp-current-sub">crystals linked right now</span></div>';
+      '<span class="pcp-current-sub">crystals on your equipment slots</span></div>';
     if (!box.firstChild) box.appendChild(card.cloneNode(true));   // first paint: header only, filled in below
 
     const docs = await Promise.all(BUILD_IDS.map((b) => getContextDoc(forceRefresh, b).catch(() => null)));
     if (run !== currentRun) return;   // a newer render is in charge
 
+    const grid = document.createElement('div');
+    grid.className = 'pcp-current-grid';
     BUILD_IDS.forEach((b, i) => {
-      const line = document.createElement('div');
-      line.className = 'pcp-current-line' + (b === openHere ? ' active' : '');
-      const label = document.createElement('div');
+      const tile = document.createElement('div');
+      tile.className = 'pcp-current-tile' + (b === openHere ? ' active' : '');
+      const head = document.createElement('div');
+      head.className = 'pcp-current-th';
+      const label = document.createElement('span');
       label.className = 'pcp-current-label';
       label.textContent = BUILD_LABEL[b];
       if (b === openHere) label.title = 'The quickset that is open on this page';
-      line.appendChild(label);
-
+      const count = document.createElement('span');
+      count.className = 'pcp-current-count';
+      head.append(label, count);
       const holder = document.createElement('div');
       holder.className = 'pcp-current-icons';
+
       const doc = docs[i];
+      let n = 0;
       if (!doc) {
         holder.innerHTML = '<span class="pcp-current-none">Could not load.</span>';
       } else {
-        const snap = scanEquipmentSnapshot(doc);
         const catalog = scanCrystalCatalog(doc);
-        let n = 0;
-        snap.forEach((eq) => eq.crystalIds.forEach((id) => {
-          n++;
-          const img = document.createElement('img');
-          const c = catalog[id];
-          img.src = (c && c.image) || eq.key;
-          img.title = (c ? c.name : 'Crystal #' + id) + ' \u2014 on this equipment';
-          holder.appendChild(img);
-        }));
+        scanEquipmentSnapshot(doc).forEach((eq) => {
+          if (!eq.crystals.length) return;
+          const grp = document.createElement('span');            // one group per equipment slot, in left-to-right position order
+          grp.className = 'pcp-current-grp';
+          eq.crystals.forEach((cr) => {
+            n++;
+            const c = catalog[cr.id];
+            const img = document.createElement('img');
+            img.src = cr.image || (c && c.image) || eq.icon || '';
+            img.title = (eq.label || 'Slot') + ' \u00b7 position ' + cr.pos + ' \u2014 ' + ((c && c.name) || cr.name || ('Crystal #' + cr.id));
+            grp.appendChild(img);
+          });
+          holder.appendChild(grp);
+        });
         if (!n) holder.innerHTML = '<span class="pcp-current-none">Nothing linked.</span>';
       }
-      line.appendChild(holder);
+      count.textContent = n ? String(n) : '';
       const capBtn = mkBtn('pcp-btn-soft', 'Capture', () => captureCurrent(b));
       capBtn.title = 'Save what is linked in ' + BUILD_LABEL[b] + ' as a new preset';
-      line.appendChild(capBtn);
-      card.appendChild(line);
+      head.appendChild(capBtn);
+      tile.append(head, holder);
+      grid.appendChild(tile);
     });
+    card.appendChild(grid);
     box.replaceChildren(card);
+  }
+
+  // Presets saved before crystals moved onto equipment slots identify a piece by its icon. Where that icon is still sitting in a slot
+  // (the preset's own quickset first), rewrite the item to that slot. Whatever can't be matched is left alone: it simply shows up as
+  // "saved for a slot that was not found" and is skipped on restore, exactly as before.
+  function migrateLegacyPresets(presets, snaps, buildOf) {
+    let changed = false;
+    presets.forEach((p) => {
+      const order = [buildOf(p)].concat(BUILD_IDS);
+      p.items.forEach((item) => {
+        if (typeof item.key !== 'string' || item.key.indexOf('slot:') === 0) return;
+        for (const b of order) {
+          const e = (snaps[b] || []).find((x) => x.icon === item.key && String(x.key).indexOf('slot:') === 0);
+          if (e && !p.items.some((o) => o !== item && o.key === e.key)) { item.icon = item.key; item.key = e.key; item.label = e.label; changed = true; return; }
+        }
+      });
+    });
+    if (changed) savePresets(presets);
+    return changed;
   }
 
   // NOTE: async now — off the crystals page there's no live DOM to read
@@ -1127,6 +1181,7 @@
       wrap.innerHTML = '<div class="pcp-empty-state">Could not reach the Power Crystals page to read current equipment. Check your connection and try again.</div>';
       return;
     }
+    migrateLegacyPresets(presets, snaps, buildOf);
     wrap.innerHTML = '';
     presets.forEach((preset) => {
       const row = document.createElement('div');
@@ -1144,9 +1199,16 @@
       icons.className = 'pcp-row-icons';
       // Every piece is shown (no "+N" cut-off); the strip wraps onto more lines if needed.
       preset.items.forEach((item) => {
+        const src = itemIcon(item, snaps[buildOf(preset)]);
+        if (!src) {
+          const chip = document.createElement('span');
+          chip.textContent = slotLabelOf(item) + ' \u00d7' + item.crystalIds.length;
+          icons.appendChild(chip);
+          return;
+        }
         const img = document.createElement('img');
-        img.src = item.key;
-        img.title = item.crystalIds.length + ' crystal(s) linked';
+        img.src = src;
+        img.title = slotLabelOf(item) + ': ' + item.crystalIds.length + ' crystal(s)';
         icons.appendChild(img);
       });
       info.appendChild(icons);
@@ -1314,7 +1376,8 @@
       const iconWrap = document.createElement('div');
       iconWrap.className = 'pcp-eq-icon';
       const iconImg = document.createElement('img');
-      iconImg.src = eq.key;
+      iconImg.src = eq.icon || '';
+      iconImg.title = eq.label || '';
       iconWrap.appendChild(iconImg);
       card.appendChild(iconWrap);
 
@@ -1380,15 +1443,15 @@
     if (orphans.length) {
       const hdr = document.createElement('div');
       hdr.style.cssText = 'margin-top:16px; color:var(--muted); font-size:13px;';
-      hdr.textContent = 'Saved but not currently equipped (kept as-is; remove if you no longer want them):';
+      hdr.textContent = 'Saved for a slot that was not found (an old icon-based preset, or a slot the game removed). Kept as-is; remove if you no longer want them:';
       orphanWrap.appendChild(hdr);
       orphans.forEach((o) => {
         const row = document.createElement('div');
         row.className = 'pcp-orphan-row';
         const img = document.createElement('img');
-        img.src = o.key;
+        img.src = o.icon || (String(o.key).indexOf('slot:') === 0 ? '' : o.key);
         const label = document.createElement('span');
-        label.textContent = o.crystalIds.length + ' crystal(s)';
+        label.textContent = slotLabelOf(o) + ': ' + o.crystalIds.length + ' crystal(s)';
         const rm = mkBtn('pcp-btn-danger', 'Remove', () => {
           const idx = workingItems.indexOf(o);
           if (idx >= 0) workingItems.splice(idx, 1);
