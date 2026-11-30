@@ -1894,21 +1894,28 @@
       .pp-btn:disabled{ opacity:.5; cursor:not-allowed; }
 
 
-      .pp-current { padding:12px 14px; margin-bottom:14px; border-radius:16px;
+      .pp-current { padding:9px 10px 10px; margin-bottom:12px; border-radius:16px;
         background:linear-gradient(180deg,#1b2848,#121b33); border:1px solid rgba(110,168,255,.45);
         box-shadow:0 10px 24px rgba(0,0,0,.4), inset 0 0 0 1px rgba(110,168,255,.10); }
-      .pp-current-head { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+      .pp-current-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
       .pp-current-badge { font-size:10px; font-weight:800; letter-spacing:.06em; text-transform:uppercase;
         color:#cfe0ff; background:rgba(110,168,255,.18); border:1px solid rgba(110,168,255,.5);
         border-radius:999px; padding:2px 9px; }
       .pp-current-sub { font-size:12px; color:#9caad0; }
-      .pp-current-line { display:flex; gap:10px; align-items:flex-start; padding:7px 0; border-top:1px solid rgba(255,255,255,.06); }
-      .pp-current-label { flex:0 0 100px; font-size:12px; font-weight:700; color:#9caad0; padding-top:5px; }
-      .pp-current-line.active .pp-current-label { color:#8ee6a8; }
-      .pp-current-icons { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
-      .pp-current-icons img { width:28px; height:28px; border-radius:7px; object-fit:cover;
+      .pp-current-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; }
+      .pp-current-tile { min-width:0; padding:7px 8px 8px; border-radius:12px; background:rgba(8,12,24,.45);
+        border:1px solid rgba(255,255,255,.06); }
+      .pp-current-tile.active { border-color:rgba(46,204,113,.45); }
+      .pp-current-th { display:flex; align-items:center; gap:6px; margin-bottom:6px; min-height:22px; }
+      .pp-current-label { flex:1 1 auto; min-width:0; font-size:12px; font-weight:700; color:#cfd8f7;
+        white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .pp-current-tile.active .pp-current-label { color:#8ee6a8; }
+      .pp-current-count { font-size:11px; color:#9caad0; }
+      .pp-current-icons { display:flex; flex-wrap:wrap; gap:3px 8px; align-items:center; }
+      .pp-current-grp { display:inline-flex; gap:2px; }
+      .pp-current-icons img { width:34px; height:34px; border-radius:6px; object-fit:cover;
         border:1px solid rgba(255,255,255,.10); background:#0d1322; }
-      .pp-current-none { font-size:12px; color:#7d8bb0; padding-top:5px; }
+      .pp-current-none { font-size:12px; color:#7d8bb0; }
       .pp-row{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px;
         background:#11192d; border:1px solid rgba(255,255,255,.06); border-radius:14px; margin-bottom:10px; flex-wrap:wrap; }
       .pp-row-name{ font-weight:800; }
@@ -2190,17 +2197,18 @@
     if (!box.firstChild) box.appendChild(card.cloneNode(true));
     const lives = await mapLimit(TEAM_KEYS, 3, (t) => readLiveTeam(t, !!force).catch(() => null));
     if (run !== currentRun) return;
+    const grid = document.createElement('div');
+    grid.className = 'pp-current-grid';
     TEAM_KEYS.forEach((t, i) => {
-      const line = document.createElement('div');
-      line.className = 'pp-current-line' + (isPetsPage() && getUrlTeam() === t ? ' active' : '');
-      const label = document.createElement('div');
-      label.className = 'pp-current-label';
-      label.textContent = TEAM_LABELS[t];
-      line.appendChild(label);
-      const holder = document.createElement('div');
-      holder.className = 'pp-current-icons';
+      const tile = document.createElement('div');
+      tile.className = 'pp-current-tile' + (isPetsPage() && getUrlTeam() === t ? ' active' : '');
       const live = lives[i];
       const pets = live ? SLOT_IDS.map((s) => live.slots[s]).filter(Boolean) : [];
+      const head = document.createElement('div');
+      head.className = 'pp-current-th';
+      head.innerHTML = '<span class="pp-current-label">' + esc(TEAM_LABELS[t]) + '</span><span class="pp-current-count">' + (pets.length ? pets.length + '/3' : '') + '</span>';
+      const holder = document.createElement('div');
+      holder.className = 'pp-current-icons';
       if (!live) holder.innerHTML = '<span class="pp-current-none">Could not load.</span>';
       else if (!pets.length) holder.innerHTML = '<span class="pp-current-none">No pets on this team.</span>';
       else pets.forEach((p) => {
@@ -2209,9 +2217,10 @@
         img.title = p.name + (p.level ? ' \u2014 Lv ' + p.level : '') + (p.stars ? ' \u2014 ' + p.stars + '\u2605' : '');
         holder.appendChild(img);
       });
-      line.appendChild(holder);
-      card.appendChild(line);
+      tile.append(head, holder);
+      grid.appendChild(tile);
     });
+    card.appendChild(grid);
     box.replaceChildren(card);
   }
 
