@@ -59,7 +59,7 @@
   const CRYSTALS_PATH = '/power_crystals.php';
   const CRYSTALS_URL = new URL(CRYSTALS_PATH, location.origin).href;
   // The page has three quicksets (?build=pve | attack | defense): linking / unlinking in one never changes the other two, so every read and write names its build.
-  // On the page itself the build is the one that is open; elsewhere it is the one picked in the panel (PvE by default). A preset remembers its build.
+  // On the page itself the build is the one that is open; elsewhere it is PvE unless an older version saved another choice. A preset remembers the build it was captured from; Restore can target any build.
   const BUILD_IDS = ['pve', 'attack', 'defense'];
   const BUILD_LABEL = { pve: 'PvE', attack: 'PvP attack', defense: 'PvP defense' };
   const crystalsUrl = (b) => CRYSTALS_URL + '?build=' + (BUILD_IDS.includes(b) ? b : 'pve');
@@ -74,7 +74,6 @@
   }
   const buildPrefKey = () => 'pcBuild_' + Core.player.id();
   function buildPref() { try { const v = localStorage.getItem(buildPrefKey()); return BUILD_IDS.includes(v) ? v : 'pve'; } catch (_) { return 'pve'; } }
-  function setBuildPref(b) { try { localStorage.setItem(buildPrefKey(), b); } catch (_) { /* ignore */ } }
   const currentBuild = () => (onCrystalsPage() ? pageBuild() : buildPref());
   const isPageBuild = (b) => onCrystalsPage() && b === pageBuild();
 
@@ -403,12 +402,13 @@
 
   // ---------- capture / restore ----------
 
-  async function captureCurrent() {
-    const name = prompt('Name this preset:', 'Preset ' + (loadPresets().length + 1));
+  async function captureCurrent(build) {
+    build = BUILD_IDS.includes(build) ? build : currentBuild();
+    const name = prompt('Name this preset (captured from ' + BUILD_LABEL[build] + '):', 'Preset ' + (loadPresets().length + 1));
     if (name == null) return;
     let snap;
     try {
-      snap = scanEquipmentSnapshot(await getContextDoc());
+      snap = scanEquipmentSnapshot(await getContextDoc(true, build));
     } catch (err) {
       notify('Could not reach power_crystals.php to read current equipment.', false);
       return;
@@ -417,10 +417,10 @@
       .filter((e) => e.crystalIds.length)
       .map((e) => ({ key: e.key, crystalIds: e.crystalIds.slice() }));
     if (!items.length) {
-      notify('Nothing is currently linked — nothing to capture.', false);
+      notify('Nothing is currently linked in ' + BUILD_LABEL[build] + ' — nothing to capture.', false);
       return;
     }
-    const preset = { id: makePresetId(), name: name.trim() || 'Untitled preset', build: currentBuild(), items, updatedAt: Date.now() };
+    const preset = { id: makePresetId(), name: name.trim() || 'Untitled preset', build, items, updatedAt: Date.now() };
     const list = loadPresets();
     list.push(preset);
     savePresets(list);
@@ -430,10 +430,12 @@
 
   async function restorePreset(preset, opts) {
     if (presetOpBusy) { if (runPresetId === preset.id) requestCancel(); else say('Please wait for the current action to finish.', false); return; }
-    if (!(opts && opts.silent) && !confirm('Restore preset "' + preset.name + '"? This re-equips crystals to match the saved layout.')) return;
+    // Where it goes: the quickset asked for (row selector / API `target`), else the one the preset was captured from.
+    // (presets saved before the quicksets existed are PvE)
+    const build = BUILD_IDS.includes(opts && opts.target) ? opts.target : (BUILD_IDS.includes(preset.build) ? preset.build : 'pve');
+    if (!(opts && opts.silent) && !confirm('Restore preset "' + preset.name + '" to ' + BUILD_LABEL[build] + '? This re-equips crystals there to match the saved layout.')) return;
 
     presetOpBusy = true; cancelRun = false; runPresetId = preset.id; syncRunButtons();
-    const build = BUILD_IDS.includes(preset.build) ? preset.build : 'pve';   // (presets saved before the quicksets existed are PvE)
 
     try {
       let currentSnap;
@@ -703,6 +705,25 @@
   function injectStyles() {
     const style = document.createElement('style');
     style.textContent = `
+
+      .pcp-current { padding:12px 14px; margin-bottom:14px; border-radius:16px;
+        background:linear-gradient(180deg,#1b2848,#121b33); border:1px solid rgba(110,168,255,.45);
+        box-shadow:0 10px 24px rgba(0,0,0,.4), inset 0 0 0 1px rgba(110,168,255,.10); }
+      .pcp-current-head { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+      .pcp-current-badge { font-size:10px; font-weight:800; letter-spacing:.06em; text-transform:uppercase;
+        color:#cfe0ff; background:rgba(110,168,255,.18); border:1px solid rgba(110,168,255,.5);
+        border-radius:999px; padding:2px 9px; }
+      .pcp-current-sub { font-size:12px; color:#9caad0; }
+      .pcp-current-line { display:flex; gap:10px; align-items:flex-start; padding:7px 0; border-top:1px solid rgba(255,255,255,.06); }
+      .pcp-current-label { flex:0 0 100px; font-size:12px; font-weight:700; color:#9caad0; padding-top:5px; }
+      .pcp-current-line.active .pcp-current-label { color:#8ee6a8; }
+      .pcp-current-icons { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+      .pcp-current-icons img { width:28px; height:28px; border-radius:7px; object-fit:cover;
+        border:1px solid rgba(255,255,255,.10); background:#0d1322; }
+      .pcp-current-none { font-size:12px; color:#7d8bb0; padding-top:5px; }
+      .pcp-current-line .pcp-btn { margin-left:auto; padding:5px 10px; font-size:12px; flex:0 0 auto; }
+      .pcp-current-icons { flex:1 1 auto; }
+      .pcp-target-sel { max-width:130px; }
       .pcp-row { display:flex; justify-content:space-between; align-items:center; gap:12px;
         padding:12px; background:#11192d; border:1px solid rgba(255,255,255,.06);
         border-radius:14px; margin-bottom:10px; flex-wrap:wrap; }
@@ -1026,12 +1047,67 @@
     return b;
   }
 
+
+  // ---------- "Current" card: what is linked right now, in all three quicksets ----------
+  let currentRun = 0;
+  async function renderCurrentCard(forceRefresh = false) {
+    const box = document.getElementById('pcpCurrent');
+    if (!box) return;
+    const run = ++currentRun;
+    const openHere = onCrystalsPage() ? pageBuild() : null;   // the quickset that is open on this page, if any
+    const card = document.createElement('div');
+    card.className = 'pcp-current';
+    card.innerHTML = '<div class="pcp-current-head"><span class="pcp-current-badge">Current</span>' +
+      '<span class="pcp-current-sub">crystals linked right now</span></div>';
+    if (!box.firstChild) box.appendChild(card.cloneNode(true));   // first paint: header only, filled in below
+
+    const docs = await Promise.all(BUILD_IDS.map((b) => getContextDoc(forceRefresh, b).catch(() => null)));
+    if (run !== currentRun) return;   // a newer render is in charge
+
+    BUILD_IDS.forEach((b, i) => {
+      const line = document.createElement('div');
+      line.className = 'pcp-current-line' + (b === openHere ? ' active' : '');
+      const label = document.createElement('div');
+      label.className = 'pcp-current-label';
+      label.textContent = BUILD_LABEL[b];
+      if (b === openHere) label.title = 'The quickset that is open on this page';
+      line.appendChild(label);
+
+      const holder = document.createElement('div');
+      holder.className = 'pcp-current-icons';
+      const doc = docs[i];
+      if (!doc) {
+        holder.innerHTML = '<span class="pcp-current-none">Could not load.</span>';
+      } else {
+        const snap = scanEquipmentSnapshot(doc);
+        const catalog = scanCrystalCatalog(doc);
+        let n = 0;
+        snap.forEach((eq) => eq.crystalIds.forEach((id) => {
+          n++;
+          const img = document.createElement('img');
+          const c = catalog[id];
+          img.src = (c && c.image) || eq.key;
+          img.title = (c ? c.name : 'Crystal #' + id) + ' \u2014 on this equipment';
+          holder.appendChild(img);
+        }));
+        if (!n) holder.innerHTML = '<span class="pcp-current-none">Nothing linked.</span>';
+      }
+      line.appendChild(holder);
+      const capBtn = mkBtn('pcp-btn-soft', 'Capture', () => captureCurrent(b));
+      capBtn.title = 'Save what is linked in ' + BUILD_LABEL[b] + ' as a new preset';
+      line.appendChild(capBtn);
+      card.appendChild(line);
+    });
+    box.replaceChildren(card);
+  }
+
   // NOTE: async now — off the crystals page there's no live DOM to read
   // equipment/crystal state from, so this has to fetch (or reuse a cached
   // fetch of) power_crystals.php via getContextDoc() before it can render
   // anything meaningful. Pass forceRefresh=true to bypass the cache (used
   // by the ⟳ Refresh button).
   async function renderPresetList(forceRefresh = false) {
+    renderCurrentCard(forceRefresh);   // independent of the list below (also shown when there are no presets)
     const wrap = document.getElementById('pcpList');
     const presets = loadPresets();
     if (!presets.length) {
@@ -1042,10 +1118,12 @@
     wrap.innerHTML = '<div class="pcp-empty-state">Loading current equipment…</div>';
 
     const buildOf = (p) => (BUILD_IDS.includes(p.build) ? p.build : 'pve');
-    const snaps = {};                                                       // what is on the gear right now, per quickset that a preset belongs to
-    try {
-      for (const b of new Set(presets.map(buildOf))) snaps[b] = scanEquipmentSnapshot(await getContextDoc(forceRefresh, b));
-    } catch (err) {
+    const snaps = {};                                                       // what is linked right now, per quickset
+    let reached = 0;
+    for (const b of BUILD_IDS) {
+      try { snaps[b] = scanEquipmentSnapshot(await getContextDoc(forceRefresh, b)); reached++; } catch (_) { snaps[b] = null; }
+    }
+    if (!reached) {
       wrap.innerHTML = '<div class="pcp-empty-state">Could not reach the Power Crystals page to read current equipment. Check your connection and try again.</div>';
       return;
     }
@@ -1057,9 +1135,10 @@
 
       const info = document.createElement('div');
       const totalCrystals = preset.items.reduce((n, i) => n + i.crystalIds.length, 0);
-      const isEquipped = presetMatchesCurrent(preset, snaps[buildOf(preset)] || []);
-      info.innerHTML = `<div class="pcp-row-name">${escapeHtmlLocal(preset.name)}${isEquipped ? ' <span class="pcp-equipped-badge">Equipped</span>' : ''}</div>
-        <div class="pcp-row-meta">${BUILD_LABEL[buildOf(preset)]} · ${preset.items.length} equipment piece(s) · ${totalCrystals} crystal(s)</div>`;
+      const equippedIn = BUILD_IDS.filter((b) => snaps[b] && presetMatchesCurrent(preset, snaps[b]));
+      const badges = equippedIn.map((b) => ' <span class="pcp-equipped-badge">Equipped \u00b7 ' + BUILD_LABEL[b] + '</span>').join('');
+      info.innerHTML = `<div class="pcp-row-name">${escapeHtmlLocal(preset.name)}${badges}</div>
+        <div class="pcp-row-meta">from ${BUILD_LABEL[buildOf(preset)]} · ${preset.items.length} equipment piece(s) · ${totalCrystals} crystal(s)</div>`;
 
       const icons = document.createElement('div');
       icons.className = 'pcp-row-icons';
@@ -1075,7 +1154,13 @@
 
       const actions = document.createElement('div');
       actions.className = 'pcp-row-actions';
-      actions.appendChild(mkBtn('pcp-btn-success', '▶ Restore', () => restorePreset(preset)));
+      const targetSel = document.createElement('select');
+      targetSel.className = 'pcp-btn pcp-btn-soft pcp-target-sel';
+      targetSel.title = 'Which quickset Restore puts this preset on';
+      BUILD_IDS.forEach((b) => { const o = document.createElement('option'); o.value = b; o.textContent = BUILD_LABEL[b]; targetSel.appendChild(o); });
+      targetSel.value = buildOf(preset);
+      actions.appendChild(targetSel);
+      actions.appendChild(mkBtn('pcp-btn-success', '▶ Restore', () => restorePreset(preset, { target: targetSel.value })));
       actions.lastChild.setAttribute('data-run-btn', '');
       const menuBtn = mkBtn('pcp-btn-soft pcp-menu-btn', '⋯', (e) => {
         e.stopPropagation();
@@ -1395,15 +1480,12 @@
             <h3 class="pcp-modal-title">Crystal Presets</h3>
             <button type="button" class="pcp-close-btn" data-pcp-close="pcpModal">&times;</button>
           </div>
+          <div id="pcpCurrent"></div>
           <div id="pcpList"></div>
           <div class="pcp-confirm-actions" style="margin-top:16px;">
             <button type="button" class="pcp-btn pcp-btn-soft" id="pcpRefreshBtn" title="Re-fetch current equipment from the Power Crystals page">⟳ Refresh</button>
-            <select id="pcpBuildSel" class="pcp-btn pcp-btn-soft" title="Which quickset Capture and New Preset use. On the Power Crystals page it follows the quickset that is open.">
-              <option value="pve">PvE</option><option value="attack">PvP attack</option><option value="defense">PvP defense</option>
-            </select>
             <div style="flex:1 1 auto;"></div>
             <button type="button" class="pcp-btn pcp-btn-soft" id="pcpNewBlank">+ New Preset</button>
-            <button type="button" class="pcp-btn pcp-btn-success" id="pcpCaptureBtn">Capture</button>
           </div>
         </div>
       </div>
@@ -1489,12 +1571,6 @@
       openEditor({ id: makePresetId(), name: name.trim() || 'Untitled preset', build: currentBuild(), items: [], updatedAt: Date.now() });
     });
 
-    const buildSel = document.getElementById('pcpBuildSel');
-    const syncBuildSel = () => { buildSel.value = currentBuild(); buildSel.disabled = onCrystalsPage(); };
-    buildSel.addEventListener('change', () => { setBuildPref(buildSel.value); });
-    syncBuildSel(); document.addEventListener('pcp:show', syncBuildSel);
-
-    document.getElementById('pcpCaptureBtn').addEventListener('click', captureCurrent);
   }
 
   buildUI();
