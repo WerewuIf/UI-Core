@@ -79,7 +79,9 @@ const __gpMods = [
   { id: 'panel',  label: 'Preset panel',          icon: '⚔️', pages: '*',                help: 'The ⚔️ button and panel: save, apply and edit equipment sets.' },
   { id: 'helper', label: 'Equip without reload',  icon: '🔄', pages: ['/inventory.php'], help: 'Equip and Unequip on the Inventory page update the cards in place.' },
 ];
-try { if (Core.settings && Core.settings.define) Core.settings.define('gear-presets', { title: 'Gear Presets', icon: '⚔️', modules: __gpMods, fields: [] }); } catch (e) { console.warn('[gear-presets] options not registered', e); }
+try { if (Core.settings && Core.settings.define) Core.settings.define('gear-presets', { title: 'Gear Presets', icon: '⚔️', modules: __gpMods, fields: [
+    { key: 'captureViewed', type: 'bool', default: false, module: 'panel', label: 'Capture the set I am viewing', help: 'Capture saves the set you are looking at straight away, instead of asking which one. Off by default.' },
+  ] }); } catch (e) { console.warn('[gear-presets] options not registered', e); }
 const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) || Core.settings.module('gear-presets', id) !== false; } catch (_) { return true; } };
 
 (function () {
@@ -1109,7 +1111,10 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
 
   // ---- capture (source set chooser) ----
 
+  // Option (Options > Gear Presets): skip the "which set?" screen and capture the set that is selected in the Current card / open on the page.
+  const captureViewedOn = () => { try { return !!(Core.settings && Core.settings.get && Core.settings.get('gear-presets', 'captureViewed')); } catch (_) { return false; } };
   function openCaptureModal() {
+    if (captureViewedOn()) { captureCurrentToPreset(selectedSet()); return; }
     document.getElementById('gpCaptureModal').classList.add('show');
   }
 
