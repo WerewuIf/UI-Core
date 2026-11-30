@@ -648,28 +648,31 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
       .gp-btn:disabled{ opacity:.5; cursor:not-allowed; }
 
 
-      .gp-current { padding:9px 10px 10px; margin-bottom:12px; border-radius:16px;
+      .gp-current { padding:12px; margin-bottom:14px; border-radius:16px;
         background:linear-gradient(180deg,#1b2848,#121b33); border:1px solid rgba(110,168,255,.45);
         box-shadow:0 10px 24px rgba(0,0,0,.4), inset 0 0 0 1px rgba(110,168,255,.10); }
-      .gp-current-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+      .gp-current-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
       .gp-current-badge { font-size:10px; font-weight:800; letter-spacing:.06em; text-transform:uppercase;
         color:#cfe0ff; background:rgba(110,168,255,.18); border:1px solid rgba(110,168,255,.5);
         border-radius:999px; padding:2px 9px; }
       .gp-current-sub { font-size:12px; color:#9caad0; }
-      .gp-current-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; }
-      .gp-current-tile { min-width:0; padding:7px 8px 8px; border-radius:12px; background:rgba(8,12,24,.45);
-        border:1px solid rgba(255,255,255,.06); }
-      .gp-current-tile.active { border-color:rgba(46,204,113,.45); }
-      .gp-current-th { display:flex; align-items:center; gap:6px; margin-bottom:6px; min-height:22px; }
-      .gp-current-label { flex:1 1 auto; min-width:0; font-size:12px; font-weight:700; color:#cfd8f7;
-        white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .gp-current-tile.active .gp-current-label { color:#8ee6a8; }
-      .gp-current-count { font-size:11px; color:#9caad0; }
-      .gp-current-icons { display:flex; flex-wrap:wrap; gap:3px 8px; align-items:center; }
-      .gp-current-grp { display:inline-flex; gap:2px; }
-      .gp-current-icons img { width:26px; height:26px; border-radius:6px; object-fit:cover;
-        border:1px solid rgba(255,255,255,.10); background:#0d1322; }
-      .gp-current-none { font-size:12px; color:#7d8bb0; }
+      .gp-current-head .gp-btn { margin-left:auto; padding:4px 11px; font-size:12px; }
+      .gp-current-tabs { display:flex; gap:4px; padding:3px; margin-bottom:10px; border-radius:12px;
+        background:rgba(8,12,24,.55); border:1px solid rgba(255,255,255,.07); }
+      .gp-current-tab { flex:1 1 0; min-width:0; display:flex; align-items:center; justify-content:center; gap:6px;
+        padding:7px 6px; border:0; border-radius:9px; background:transparent; color:#9caad0; cursor:pointer;
+        font-family:inherit; font-size:12px; font-weight:700; white-space:nowrap; }
+      .gp-current-tab:hover { color:#e6ecff; background:rgba(255,255,255,.05); }
+      .gp-current-tab.sel { background:rgba(110,168,255,.22); color:#fff; box-shadow:inset 0 0 0 1px rgba(110,168,255,.55); }
+      .gp-current-tabname { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+      .gp-current-n { flex:0 0 auto; font-size:10px; font-weight:800; padding:1px 6px; border-radius:999px; background:rgba(255,255,255,.10); }
+      .gp-current-dot { flex:0 0 auto; width:7px; height:7px; border-radius:50%; background:#2ecc71; box-shadow:0 0 0 2px rgba(46,204,113,.25); }
+      .gp-current-none { font-size:12px; color:#7d8bb0; padding:10px 4px; }
+      .gp-cur-items { display:grid; grid-template-columns:repeat(auto-fill, minmax(104px, 1fr)); gap:8px; }
+      .gp-cur-item { min-width:0; display:flex; flex-direction:column; align-items:center; gap:6px; padding:9px 6px 8px; text-align:center;
+        border-radius:12px; background:rgba(8,12,24,.45); border:1px solid rgba(255,255,255,.06); }
+      .gp-cur-item img { width:52px; height:52px; border-radius:10px; object-fit:cover; border:1px solid rgba(255,255,255,.12); background:#0d1322; }
+      .gp-cur-name { font-size:11px; line-height:1.25; color:#cfd8f7; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; word-break:break-word; }
       .gp-row{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px;
         background:#11192d; border:1px solid rgba(255,255,255,.06); border-radius:14px; margin-bottom:10px; flex-wrap:wrap; }
       .gp-row-name{ font-weight:800; }
@@ -835,44 +838,79 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
     renderPresetList();
   }
 
-  // ---------- "Current" card: what is equipped right now, in all three sets ----------
-  let currentRun = 0;
-  async function renderCurrentCard(force = false) {
+  // ---------- "Current" card: what is equipped right now, shown full size one set at a time (the tabs switch between sets) ----------
+  let currentRun = 0, curData = null, curSel = null;
+  const CUR_SEL_KEY = 'gpCurSel';
+  function selectedSet() {
+    let saved = null;
+    try { const v = localStorage.getItem(CUR_SEL_KEY); if (SET_KEYS.includes(v)) saved = v; } catch (_) {}
+    return curSel || (isInventoryPage() ? getUrlSet() : null) || saved || 'attack';   // a tab you clicked, else the set that is open on this page, else the last one you looked at
+  }
+  function curEl(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  async function loadCurrentFor(setKey, force) {
+    const items = Object.values(scanEquippedSnapshot(await getContextDoc(setKey, force)));
+    return { items, count: items.length };
+  }
+  function paintCurrentBody(body, d, setKey) {
+    if (!d.items.length) { body.appendChild(curEl('div', 'gp-current-none', 'Nothing equipped in ' + SET_LABELS[setKey] + '.')); return; }
+    const grid = curEl('div', 'gp-cur-items');
+    d.items.forEach((it) => {
+      const card = curEl('div', 'gp-cur-item');
+      card.title = it.name;
+      const img = document.createElement('img');
+      img.src = it.image; img.alt = it.name;
+      card.append(img, curEl('span', 'gp-cur-name', it.name));
+      grid.appendChild(card);
+    });
+    body.appendChild(grid);
+  }
+  function paintCurrentCard() {
     const box = document.getElementById('gpCurrent');
     if (!box) return;
-    const run = ++currentRun;
-    const card = document.createElement('div');
-    card.className = 'gp-current';
-    card.innerHTML = '<div class="gp-current-head"><span class="gp-current-badge">Current</span><span class="gp-current-sub">gear equipped right now</span></div>';
-    if (!box.firstChild) box.appendChild(card.cloneNode(true));
-    const snaps = await Promise.all(SET_KEYS.map(async (k) => {
-      try { return scanEquippedSnapshot(await getContextDoc(k, force)); } catch (_) { return null; }
-    }));
-    if (run !== currentRun) return;
-    const grid = document.createElement('div');
-    grid.className = 'gp-current-grid';
-    SET_KEYS.forEach((k, i) => {
-      const tile = document.createElement('div');
-      tile.className = 'gp-current-tile' + (isInventoryPage() && getUrlSet() === k ? ' active' : '');
-      const snap = snaps[i];
-      const items = snap ? Object.values(snap) : [];
-      const head = document.createElement('div');
-      head.className = 'gp-current-th';
-      head.innerHTML = '<span class="gp-current-label">' + escapeHtml(SET_LABELS[k]) + '</span><span class="gp-current-count">' + (items.length || '') + '</span>';
-      const holder = document.createElement('div');
-      holder.className = 'gp-current-icons';
-      if (!snap) holder.innerHTML = '<span class="gp-current-none">Could not load.</span>';
-      else if (!items.length) holder.innerHTML = '<span class="gp-current-none">Nothing equipped.</span>';
-      else items.forEach((it) => {
-        const img = document.createElement('img');
-        img.src = it.image; img.title = it.name;
-        holder.appendChild(img);
+    const openHere = (isInventoryPage() ? getUrlSet() : null);
+    const sel = selectedSet();
+    const card = curEl('div', 'gp-current');
+    const head = curEl('div', 'gp-current-head');
+    head.append(curEl('span', 'gp-current-badge', 'Current'), curEl('span', 'gp-current-sub', 'gear equipped right now'));
+
+    const tabs = curEl('div', 'gp-current-tabs');
+    tabs.setAttribute('role', 'tablist');
+    SET_KEYS.forEach((k) => {
+      const d = curData && curData[k];
+      const tab = curEl('button', 'gp-current-tab' + (k === sel ? ' sel' : ''));
+      tab.type = 'button';
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', k === sel ? 'true' : 'false');
+      if (k === openHere) { const dot = curEl('span', 'gp-current-dot'); dot.title = 'Open on this page'; tab.appendChild(dot); }
+      tab.appendChild(curEl('span', 'gp-current-tabname', SET_LABELS[k]));
+      if (d && d.count) tab.appendChild(curEl('span', 'gp-current-n', String(d.count)));
+      tab.addEventListener('click', () => {
+        curSel = k;
+        try { localStorage.setItem(CUR_SEL_KEY, k); } catch (_) {}
+        paintCurrentCard();   // from the data already loaded: no refetch
       });
-      tile.append(head, holder);
-      grid.appendChild(tile);
+      tabs.appendChild(tab);
     });
-    card.appendChild(grid);
+    const body = curEl('div', 'gp-current-body');
+    if (!curData) body.appendChild(curEl('div', 'gp-current-none', 'Loading\u2026'));
+    else if (!curData[sel]) body.appendChild(curEl('div', 'gp-current-none', 'Could not load.'));
+    else paintCurrentBody(body, curData[sel], sel);
+    card.append(head, tabs, body);
     box.replaceChildren(card);
+  }
+  async function renderCurrentCard(force) {
+    const run = ++currentRun;
+    if (!curData) paintCurrentCard();   // first paint: header and tabs while the three sets load
+    const results = await Promise.all(SET_KEYS.map((k) => loadCurrentFor(k, !!force).catch(() => null)));
+    if (run !== currentRun) return;   // a newer render is in charge
+    curData = {};
+    SET_KEYS.forEach((k, i) => { curData[k] = results[i]; });
+    paintCurrentCard();
   }
 
   async function renderPresetList(force = false) {
