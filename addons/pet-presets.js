@@ -121,7 +121,9 @@
     { id: 'sigils', label: 'Sigils without reload', icon: '✨', pages: ['/pets.php'], help: 'Equipping or removing a sigil updates the page in place.' },
     { id: 'cards',  label: 'Link orbs and badges', icon: '🔗', pages: ['/pets.php'], help: 'Linked pets and Equipped badges on the pet cards.' },
   ];
-  try { if (Core.settings && Core.settings.define) Core.settings.define('pet-presets', { title: 'Pet Presets', icon: '🐾', modules: PP_MODS, fields: [] }); } catch (e) { console.warn('[pet-presets] options not registered', e); }
+  try { if (Core.settings && Core.settings.define) Core.settings.define('pet-presets', { title: 'Pet Presets', icon: '🐾', modules: PP_MODS, fields: [
+      { key: 'captureViewed', type: 'bool', default: false, module: 'panel', label: 'Capture the team I am viewing', help: 'Capture saves the team you are looking at straight away, instead of asking which one. Off by default.' },
+    ] }); } catch (e) { console.warn('[pet-presets] options not registered', e); }
   const __ppOn = (id) => { try { return !(Core.settings && Core.settings.module) || Core.settings.module('pet-presets', id) !== false; } catch (_) { return true; } };
 
   /* =======================================================================
@@ -3674,6 +3676,10 @@ function openLinkChooser(mainInvId, level, info) {
 
     document.getElementById('ppRefreshBtn').addEventListener('click', () => renderPresetList(true));
     document.getElementById('ppCaptureBtn').addEventListener('click', () => {
+      // Option (Options > Pet Presets): skip the "which team?" screen and capture the team selected in the Current card / open on the page.
+      let viewed = false;
+      try { viewed = !!(Core.settings && Core.settings.get && Core.settings.get('pet-presets', 'captureViewed')); } catch (_) { /* off */ }
+      if (viewed) { captureCurrentToPreset(selectedSet()); return; }
       document.getElementById('ppCaptureModal').classList.add('show');
     });
     document.getElementById('ppNewBlank').addEventListener('click', () => {
