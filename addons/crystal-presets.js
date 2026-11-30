@@ -722,30 +722,42 @@
     const style = document.createElement('style');
     style.textContent = `
 
-      .pcp-current { padding:9px 10px 10px; margin-bottom:12px; border-radius:16px;
+      .pcp-current { padding:12px; margin-bottom:14px; border-radius:16px;
         background:linear-gradient(180deg,#1b2848,#121b33); border:1px solid rgba(110,168,255,.45);
         box-shadow:0 10px 24px rgba(0,0,0,.4), inset 0 0 0 1px rgba(110,168,255,.10); }
-      .pcp-current-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+      .pcp-current-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
       .pcp-current-badge { font-size:10px; font-weight:800; letter-spacing:.06em; text-transform:uppercase;
         color:#cfe0ff; background:rgba(110,168,255,.18); border:1px solid rgba(110,168,255,.5);
         border-radius:999px; padding:2px 9px; }
       .pcp-current-sub { font-size:12px; color:#9caad0; }
-      .pcp-current-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; }
-      .pcp-current-tile { min-width:0; padding:7px 8px 8px; border-radius:12px; background:rgba(8,12,24,.45);
-        border:1px solid rgba(255,255,255,.06); }
-      .pcp-current-tile.active { border-color:rgba(46,204,113,.45); }
-      .pcp-current-th { display:flex; align-items:center; gap:6px; margin-bottom:6px; min-height:22px; }
-      .pcp-current-label { flex:1 1 auto; min-width:0; font-size:12px; font-weight:700; color:#cfd8f7;
-        white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .pcp-current-tile.active .pcp-current-label { color:#8ee6a8; }
-      .pcp-current-count { font-size:11px; color:#9caad0; }
-      .pcp-current-icons { display:flex; flex-wrap:wrap; gap:3px 8px; align-items:center; }
-      .pcp-current-grp { display:inline-flex; gap:2px; }
-      .pcp-current-icons img { width:24px; height:24px; border-radius:6px; object-fit:cover;
-        border:1px solid rgba(255,255,255,.10); background:#0d1322; }
-      .pcp-current-none { font-size:12px; color:#7d8bb0; }
-      .pcp-current-th .pcp-btn { padding:3px 9px; font-size:11px; flex:0 0 auto; }
-      .pcp-target-sel { max-width:130px; }
+      .pcp-current-head .pcp-btn { margin-left:auto; padding:4px 11px; font-size:12px; }
+      .pcp-current-tabs { display:flex; gap:4px; padding:3px; margin-bottom:10px; border-radius:12px;
+        background:rgba(8,12,24,.55); border:1px solid rgba(255,255,255,.07); }
+      .pcp-current-tab { flex:1 1 0; min-width:0; display:flex; align-items:center; justify-content:center; gap:6px;
+        padding:7px 6px; border:0; border-radius:9px; background:transparent; color:#9caad0; cursor:pointer;
+        font-family:inherit; font-size:12px; font-weight:700; white-space:nowrap; }
+      .pcp-current-tab:hover { color:#e6ecff; background:rgba(255,255,255,.05); }
+      .pcp-current-tab.sel { background:rgba(110,168,255,.22); color:#fff; box-shadow:inset 0 0 0 1px rgba(110,168,255,.55); }
+      .pcp-current-tabname { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+      .pcp-current-n { flex:0 0 auto; font-size:10px; font-weight:800; padding:1px 6px; border-radius:999px; background:rgba(255,255,255,.10); }
+      .pcp-current-dot { flex:0 0 auto; width:7px; height:7px; border-radius:50%; background:#2ecc71; box-shadow:0 0 0 2px rgba(46,204,113,.25); }
+      .pcp-current-none { font-size:12px; color:#7d8bb0; padding:10px 4px; }
+      .pcp-cur-slots { display:grid; grid-template-columns:repeat(auto-fill, minmax(176px, 1fr)); gap:8px; }
+      .pcp-cur-slot { min-width:0; padding:8px; border-radius:12px; background:rgba(8,12,24,.45); border:1px solid rgba(255,255,255,.06); }
+      .pcp-cur-slot.empty { opacity:.55; }
+      .pcp-cur-slot-head { display:flex; align-items:center; gap:7px; margin-bottom:7px; min-height:26px; }
+      .pcp-cur-item { width:26px; height:26px; border-radius:7px; object-fit:cover; flex:0 0 auto; border:1px solid rgba(255,255,255,.10); background:#0d1322; }
+      .pcp-cur-slot-name { flex:1 1 auto; min-width:0; font-size:12px; font-weight:700; color:#cfd8f7; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .pcp-cur-cells { display:flex; gap:5px; }
+      .pcp-cur-cell { width:36px; height:36px; border-radius:9px; overflow:hidden; border:1px solid rgba(255,255,255,.14); background:#0d1322; }
+      .pcp-cur-cell img { display:block; width:100%; height:100%; object-fit:cover; }
+      .pcp-cur-cell.open { border-style:dashed; border-color:rgba(255,255,255,.18); background:transparent; }
+      .pcp-cur-cell.open.off { opacity:.45; }
+      .pcp-cur-cell.dorm { border-style:dashed; }
+      .pcp-cur-cell.dorm img { opacity:.45; filter:grayscale(.7); }
+      .pcp-set-choice { display:grid; gap:10px; }
+      .pcp-set-choice .pcp-btn { width:100%; padding:12px; font-size:14px; }
+      .pcp-modal-sub { color:#9caad0; font-size:13px; margin-bottom:14px; }
       .pcp-row { display:flex; justify-content:space-between; align-items:center; gap:12px;
         padding:12px; background:#11192d; border:1px solid rgba(255,255,255,.06);
         border-radius:14px; margin-bottom:10px; flex-wrap:wrap; }
@@ -1070,70 +1082,123 @@
   }
 
 
-  // ---------- "Current" card: what is linked to the equipment slots right now, in all three quicksets ----------
-  let currentRun = 0;
-  async function renderCurrentCard(forceRefresh = false) {
+  // ---------- "Current" card: what is linked to your equipment slots right now, shown full size one set at a time (the tabs switch between sets) ----------
+  let currentRun = 0, curData = null, curSel = null;
+  const CUR_SEL_KEY = 'pcpCurSel';
+  function selectedSet() {
+    let saved = null;
+    try { const v = localStorage.getItem(CUR_SEL_KEY); if (BUILD_IDS.includes(v)) saved = v; } catch (_) {}
+    return curSel || (onCrystalsPage() ? pageBuild() : null) || saved || 'pve';   // a tab you clicked, else the set that is open on this page, else the last one you looked at
+  }
+  function curEl(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  async function loadCurrentFor(build, force) {
+    const doc = await getContextDoc(force, build);
+    const slots = scanEquipmentSnapshot(doc);
+    return { slots, catalog: scanCrystalCatalog(doc), count: slots.reduce((n, e) => n + e.crystals.length, 0) };
+  }
+  function paintCurrentBody(body, d, build) {
+    if (!d.count) { body.appendChild(curEl('div', 'pcp-current-none', 'Nothing linked in ' + BUILD_LABEL[build] + '.')); return; }
+    const grid = curEl('div', 'pcp-cur-slots');
+    d.slots.forEach((eq) => {                                     // one card per equipment slot, in the page's order
+      const slot = curEl('div', 'pcp-cur-slot' + (eq.crystals.length ? '' : ' empty'));
+      const sh = curEl('div', 'pcp-cur-slot-head');
+      if (eq.icon) { const ic = curEl('img', 'pcp-cur-item'); ic.src = eq.icon; ic.alt = ''; sh.appendChild(ic); }
+      sh.appendChild(curEl('span', 'pcp-cur-slot-name', slotLabelOf(eq)));
+      const cells = curEl('div', 'pcp-cur-cells');
+      const byPos = {}, openBy = {};
+      eq.crystals.forEach((c) => { byPos[c.pos] = c; });
+      eq.openSlots.forEach((o) => { openBy[o.pos] = o; });
+      const total = Math.max(eq.slotCount, ...eq.crystals.map((c) => c.pos));
+      for (let pos = 1; pos <= total; pos++) {                    // every position, left to right, filled or not
+        const cr = byPos[pos];
+        const cell = curEl('div', 'pcp-cur-cell');
+        if (cr) {
+          const c = d.catalog[cr.id];
+          const name = (c && c.name) || cr.name || ('Crystal #' + cr.id);
+          const img = document.createElement('img');
+          img.src = cr.image || (c && c.image) || eq.icon || '';
+          img.alt = '';
+          cell.appendChild(img);
+          if (!cr.powered) cell.classList.add('dorm');
+          cell.title = slotLabelOf(eq) + ' \u00b7 position ' + pos + ' \u2014 ' + name + (cr.powered ? '' : ' (saved, not active: the equipped item has fewer sockets)');
+        } else {
+          cell.classList.add('open');
+          const o = openBy[pos];
+          if (o && !o.powered) cell.classList.add('off');
+          cell.title = slotLabelOf(eq) + ' \u00b7 position ' + pos + ' \u2014 empty';
+        }
+        cells.appendChild(cell);
+      }
+      slot.append(sh, cells);
+      grid.appendChild(slot);
+    });
+    body.appendChild(grid);
+  }
+  function paintCurrentCard() {
     const box = document.getElementById('pcpCurrent');
     if (!box) return;
-    const run = ++currentRun;
-    const openHere = onCrystalsPage() ? pageBuild() : null;   // the quickset that is open on this page, if any
-    const card = document.createElement('div');
-    card.className = 'pcp-current';
-    card.innerHTML = '<div class="pcp-current-head"><span class="pcp-current-badge">Current</span>' +
-      '<span class="pcp-current-sub">crystals on your equipment slots</span></div>';
-    if (!box.firstChild) box.appendChild(card.cloneNode(true));   // first paint: header only, filled in below
-
-    const docs = await Promise.all(BUILD_IDS.map((b) => getContextDoc(forceRefresh, b).catch(() => null)));
-    if (run !== currentRun) return;   // a newer render is in charge
-
-    const grid = document.createElement('div');
-    grid.className = 'pcp-current-grid';
-    BUILD_IDS.forEach((b, i) => {
-      const tile = document.createElement('div');
-      tile.className = 'pcp-current-tile' + (b === openHere ? ' active' : '');
-      const head = document.createElement('div');
-      head.className = 'pcp-current-th';
-      const label = document.createElement('span');
-      label.className = 'pcp-current-label';
-      label.textContent = BUILD_LABEL[b];
-      if (b === openHere) label.title = 'The quickset that is open on this page';
-      const count = document.createElement('span');
-      count.className = 'pcp-current-count';
-      head.append(label, count);
-      const holder = document.createElement('div');
-      holder.className = 'pcp-current-icons';
-
-      const doc = docs[i];
-      let n = 0;
-      if (!doc) {
-        holder.innerHTML = '<span class="pcp-current-none">Could not load.</span>';
-      } else {
-        const catalog = scanCrystalCatalog(doc);
-        scanEquipmentSnapshot(doc).forEach((eq) => {
-          if (!eq.crystals.length) return;
-          const grp = document.createElement('span');            // one group per equipment slot, in left-to-right position order
-          grp.className = 'pcp-current-grp';
-          eq.crystals.forEach((cr) => {
-            n++;
-            const c = catalog[cr.id];
-            const img = document.createElement('img');
-            img.src = cr.image || (c && c.image) || eq.icon || '';
-            img.title = (eq.label || 'Slot') + ' \u00b7 position ' + cr.pos + ' \u2014 ' + ((c && c.name) || cr.name || ('Crystal #' + cr.id));
-            grp.appendChild(img);
-          });
-          holder.appendChild(grp);
-        });
-        if (!n) holder.innerHTML = '<span class="pcp-current-none">Nothing linked.</span>';
-      }
-      count.textContent = n ? String(n) : '';
-      const capBtn = mkBtn('pcp-btn-soft', 'Capture', () => captureCurrent(b));
-      capBtn.title = 'Save what is linked in ' + BUILD_LABEL[b] + ' as a new preset';
-      head.appendChild(capBtn);
-      tile.append(head, holder);
-      grid.appendChild(tile);
+    const openHere = (onCrystalsPage() ? pageBuild() : null);
+    const sel = selectedSet();
+    const card = curEl('div', 'pcp-current');
+    const head = curEl('div', 'pcp-current-head');
+    head.append(curEl('span', 'pcp-current-badge', 'Current'), curEl('span', 'pcp-current-sub', 'crystals on your equipment slots'));
+    const cap = curEl('button', 'pcp-btn pcp-btn-soft', 'Capture ' + BUILD_LABEL[sel]);
+    cap.type = 'button';
+    cap.title = 'Save what is linked in ' + BUILD_LABEL[sel] + ' as a new preset';
+    cap.addEventListener('click', () => captureCurrent(sel));
+    head.appendChild(cap);
+    const tabs = curEl('div', 'pcp-current-tabs');
+    tabs.setAttribute('role', 'tablist');
+    BUILD_IDS.forEach((k) => {
+      const d = curData && curData[k];
+      const tab = curEl('button', 'pcp-current-tab' + (k === sel ? ' sel' : ''));
+      tab.type = 'button';
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', k === sel ? 'true' : 'false');
+      if (k === openHere) { const dot = curEl('span', 'pcp-current-dot'); dot.title = 'Open on this page'; tab.appendChild(dot); }
+      tab.appendChild(curEl('span', 'pcp-current-tabname', BUILD_LABEL[k]));
+      if (d && d.count) tab.appendChild(curEl('span', 'pcp-current-n', String(d.count)));
+      tab.addEventListener('click', () => {
+        curSel = k;
+        try { localStorage.setItem(CUR_SEL_KEY, k); } catch (_) {}
+        paintCurrentCard();   // from the data already loaded: no refetch
+      });
+      tabs.appendChild(tab);
     });
-    card.appendChild(grid);
+    const body = curEl('div', 'pcp-current-body');
+    if (!curData) body.appendChild(curEl('div', 'pcp-current-none', 'Loading\u2026'));
+    else if (!curData[sel]) body.appendChild(curEl('div', 'pcp-current-none', 'Could not load.'));
+    else paintCurrentBody(body, curData[sel], sel);
+    card.append(head, tabs, body);
     box.replaceChildren(card);
+  }
+  async function renderCurrentCard(force) {
+    const run = ++currentRun;
+    if (!curData) paintCurrentCard();   // first paint: header and tabs while the three sets load
+    const results = await Promise.all(BUILD_IDS.map((k) => loadCurrentFor(k, !!force).catch(() => null)));
+    if (run !== currentRun) return;   // a newer render is in charge
+    curData = {};
+    BUILD_IDS.forEach((k, i) => { curData[k] = results[i]; });
+    paintCurrentCard();
+  }
+
+  // ---------- restore target prompt (same idea as Gear's Apply and Pets' Apply) ----------
+  let activeRestorePreset = null;
+  function openRestoreModal(preset) {
+    activeRestorePreset = preset;
+    const own = BUILD_IDS.includes(preset.build) ? preset.build : 'pve';
+    document.getElementById('pcpRestoreTitle').textContent = 'Restore "' + preset.name + '" to:';
+    document.querySelectorAll('#pcpRestoreModal [data-restore-build]').forEach((btn) => {
+      const b = btn.getAttribute('data-restore-build');
+      btn.textContent = BUILD_LABEL[b] + (b === own ? '  \u00b7 captured here' : '');
+      btn.className = 'pcp-btn' + (b === own ? ' pcp-btn-success' : '');
+    });
+    document.getElementById('pcpRestoreModal').classList.add('show');
   }
 
   // Presets saved before crystals moved onto equipment slots identify a piece by its icon. Where that icon is still sitting in a slot
@@ -1216,13 +1281,8 @@
 
       const actions = document.createElement('div');
       actions.className = 'pcp-row-actions';
-      const targetSel = document.createElement('select');
-      targetSel.className = 'pcp-btn pcp-btn-soft pcp-target-sel';
-      targetSel.title = 'Which quickset Restore puts this preset on';
-      BUILD_IDS.forEach((b) => { const o = document.createElement('option'); o.value = b; o.textContent = BUILD_LABEL[b]; targetSel.appendChild(o); });
-      targetSel.value = buildOf(preset);
-      actions.appendChild(targetSel);
-      actions.appendChild(mkBtn('pcp-btn-success', '▶ Restore', () => restorePreset(preset, { target: targetSel.value })));
+      // Like Gear and Pets: clicking Restore asks which quickset to put it on. (While this preset is running the same button is Cancel.)
+      actions.appendChild(mkBtn('pcp-btn-success', '▶ Restore', () => (presetOpBusy ? restorePreset(preset) : openRestoreModal(preset))));
       actions.lastChild.setAttribute('data-run-btn', '');
       const menuBtn = mkBtn('pcp-btn-soft pcp-menu-btn', '⋯', (e) => {
         e.stopPropagation();
@@ -1571,6 +1631,21 @@
         </div>
       </div>
 
+      <div class="pcp-modal" id="pcpRestoreModal">
+        <div class="pcp-modal-card" style="max-width:420px;">
+          <div class="pcp-modal-head">
+            <h3 class="pcp-modal-title" id="pcpRestoreTitle" style="font-size:20px;">Restore preset to:</h3>
+            <button type="button" class="pcp-close-btn" data-pcp-close="pcpRestoreModal">&times;</button>
+          </div>
+          <div class="pcp-modal-sub">Crystals stay on equipment slots, so the gear in them doesn't matter. This overwrites the crystals linked in that quickset; the other two are not changed.</div>
+          <div class="pcp-set-choice">
+            <button type="button" class="pcp-btn" data-restore-build="pve"></button>
+            <button type="button" class="pcp-btn" data-restore-build="attack"></button>
+            <button type="button" class="pcp-btn" data-restore-build="defense"></button>
+          </div>
+        </div>
+      </div>
+
       <div class="pcp-modal" id="pcpPickerModal">
         <div class="pcp-modal-card">
           <div class="pcp-modal-head">
@@ -1611,6 +1686,13 @@
     document.body.appendChild(pcpHome);
 
     document.body.addEventListener('click', (e) => {
+      const restoreBtn = e.target.closest('[data-restore-build]');
+      if (restoreBtn && activeRestorePreset) {
+        const p = activeRestorePreset; activeRestorePreset = null;
+        closePcpModal('pcpRestoreModal');
+        restorePreset(p, { target: restoreBtn.getAttribute('data-restore-build'), silent: true });   // picking the quickset IS the confirmation
+        return;
+      }
       const closeBtn = e.target.closest('[data-pcp-close]');
       if (closeBtn) closePcpModal(closeBtn.getAttribute('data-pcp-close'));
       if (!e.target.closest('.pcp-menu-dropdown') && !e.target.closest('.pcp-menu-btn')) {
@@ -1620,7 +1702,7 @@
       }
     });
 
-    ['pcpEditorModal', 'pcpPickerModal', 'pcpDetailModal'].forEach((id) => {
+    ['pcpEditorModal', 'pcpPickerModal', 'pcpDetailModal', 'pcpRestoreModal'].forEach((id) => {
       document.getElementById(id).addEventListener('click', (e) => {
         if (e.target.id === id) closePcpModal(id);
       });
@@ -1631,7 +1713,7 @@
     document.getElementById('pcpNewBlank').addEventListener('click', () => {
       const name = prompt('Name this new preset:', 'Preset ' + (loadPresets().length + 1));
       if (name == null) return;
-      openEditor({ id: makePresetId(), name: name.trim() || 'Untitled preset', build: currentBuild(), items: [], updatedAt: Date.now() });
+      openEditor({ id: makePresetId(), name: name.trim() || 'Untitled preset', build: selectedSet(), items: [], updatedAt: Date.now() });
     });
 
   }
