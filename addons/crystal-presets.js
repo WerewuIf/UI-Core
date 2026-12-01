@@ -596,6 +596,17 @@
     return { type: 'unknown', value: 0 };
   }
 
+  // A slot holds ONE crystal per type (the page says so: "Each slot saves four crystals, one per type"). A crystal's type is what its Effects box lists:
+  // "attack", "defense", or the effect of another type (a Void Orb, ...). Auto-assign Best fills attack and defense, so the remaining positions are for the OTHER
+  // types: the picker (opened on every empty position, like the game's own) never lists a crystal of a type the slot already has. '' = not readable: never restricted.
+  function crystalTypeOf(c) {
+    const m = /<h4>\s*Effects\s*<\/h4>([\s\S]*?)(?:<h4>|$)/i.exec((c && c.infoHtml) || '');
+    const labels = m ? Array.from(m[1].matchAll(/<span>([^<]+)<\/span>\s*<strong>/g)).map((x) => x[1].trim().toLowerCase()) : [];
+    return labels.sort().join('+');
+  }
+  const closedTypesOf = (ids, catalog) => new Set((ids || []).map((id) => crystalTypeOf(catalog[id])).filter(Boolean));
+  const allowedForSlot = (catalog, usedIds, closedTypes) => Object.keys(catalog).filter((id) => !usedIds.has(id) && !closedTypes.has(crystalTypeOf(catalog[id])));
+
   function computeBestAssignmentForCards(workingItems, currentSnap, catalog, selectedKeys) {
     // Free whatever the selected cards currently hold — those crystals go back into the pool.
     selectedKeys.forEach((key) => {
@@ -1406,11 +1417,13 @@
     }
   }
 
-  function openCrystalPicker(catalog, usedIds, onPick) {
+  function openCrystalPicker(catalog, usedIds, onPick, closedTypes) {
     const body = document.getElementById('pcpPickerBody');
-    const available = Object.keys(catalog).filter((id) => !usedIds.has(id));
+    const unused = Object.keys(catalog).filter((id) => !usedIds.has(id));
+    const available = allowedForSlot(catalog, usedIds, closedTypes || new Set());
     if (!available.length) {
-      body.innerHTML = '<div class="pcp-empty-state">No unused activated crystals available.</div>';
+      body.innerHTML = '<div class="pcp-empty-state">No unlinked active crystals are available.' + (unused.length
+        ? '<div style="margin-top:8px;font-size:12px;opacity:.8">One crystal per type: this slot already has ' + Array.from(closedTypes).join(' and ') + ', so the rest fit other positions.</div>' : '') + '</div>';
     } else {
       body.innerHTML = '<div class="pcp-picker-grid"></div>';
       const grid = body.querySelector('.pcp-picker-grid');
@@ -1532,7 +1545,7 @@
             openCrystalPicker(catalog, usedIds, (chosenId) => {
               setSlot(workingItems, eq.key, i, chosenId);
               renderEditorGrid(workingItems, currentSnap, catalog, selectedKeys);
-            });
+            }, closedTypesOf(ids, catalog));      // what the slot can still take: the same list the game's own picker would give it
           });
         }
         slotsWrap.appendChild(btn);
