@@ -1921,7 +1921,8 @@
       .pp-cur-pets { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:12px; }   /* one column per main slot (4), so they never wrap to a second row */
       .pp-cur-pet { min-width:0; display:flex; flex-direction:column; align-items:center; gap:4px; padding:10px 10px 11px; text-align:center;
         border-radius:12px; background:rgba(8,12,24,.45); border:1px solid rgba(255,255,255,.06); }
-      .pp-cur-pet.empty { opacity:.5; justify-content:center; min-height:150px; border-style:dashed; }
+      .pp-cur-pet.pp-cur-pet-empty { opacity:1; justify-content:center; box-sizing:border-box; align-self:stretch; height:auto; max-height:100%; min-height:150px; margin:0;
+        overflow:hidden; border-radius:12px; border:1px dashed rgba(255,255,255,.22); background:rgba(8,12,24,.30); color:#7d8bb0; font-size:12px; }
       .pp-cur-art { position:relative; width:100%; }
       .pp-cur-art > img { display:block; width:100%; height:auto; aspect-ratio:1/1; border-radius:12px; object-fit:cover; background:#0d1322; box-shadow:inset 0 0 0 1px rgba(255,255,255,.1); }
       .pp-cur-dock { position:absolute; left:50%; bottom:-17px; transform:translateX(-50%); display:flex; align-items:center; gap:7px; padding:3px;
@@ -1930,7 +1931,7 @@
       .pp-cur-orb { width:28px; height:28px; border-radius:50%; overflow:hidden; box-sizing:border-box; background:#0d1322; border:1px solid rgba(255,255,255,.22);
         display:flex; align-items:center; justify-content:center; font-size:13px; color:#9caad0; }
       .pp-cur-orb img { width:100%; height:100%; object-fit:cover; display:block; }
-      .pp-cur-orb.empty { border:1.5px dashed rgba(255,255,255,.35); }
+      .pp-cur-orb.pp-cur-orb-empty { border:1.5px dashed rgba(255,255,255,.35); }
       .pp-cur-orb.locked { background:#171313; border-color:rgba(138,106,74,.6); color:#c9a06a; font-size:11px; }
       .pp-cur-name { font-size:13px; font-weight:700; color:#e6ecff; line-height:1.25; word-break:break-word; }
       .pp-cur-name.docked { margin-top:20px; }
@@ -2230,7 +2231,7 @@
   function curOrbEl(info, lvl) {
     const unlocked = !!info.unlocked[lvl];
     const sub = info.links[lvl];
-    const orb = curEl('div', 'pp-cur-orb' + (!unlocked ? ' locked' : (sub ? '' : ' empty')));
+    const orb = curEl('div', 'pp-cur-orb' + (!unlocked ? ' locked' : (sub ? '' : ' pp-cur-orb-empty')));
     if (!unlocked) { orb.textContent = '\ud83d\udd12'; orb.title = 'Link ' + lvl + ': locked'; }
     else if (sub && sub.image) {
       const img = document.createElement('img');
@@ -2253,7 +2254,7 @@
     if (!d.count) { body.appendChild(curEl('div', 'pp-current-none', 'No pets on ' + TEAM_LABELS[teamKey] + '.')); return; }
     const grid = curEl('div', 'pp-cur-pets');
     d.pets.forEach((p, i) => {
-      if (!p) { grid.appendChild(curEl('div', 'pp-cur-pet empty', 'Slot ' + (i + 1) + ' empty')); return; }
+      if (!p) { grid.appendChild(curEl('div', 'pp-cur-pet pp-cur-pet-empty', 'Slot ' + (i + 1) + ' empty')); return; }
       const card = curEl('div', 'pp-cur-pet');
       const img = document.createElement('img');
       img.src = p.image; img.alt = p.name;
