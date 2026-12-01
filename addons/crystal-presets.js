@@ -814,14 +814,14 @@
       .pcp-current-n { flex:0 0 auto; font-size:10px; font-weight:800; padding:1px 6px; border-radius:999px; background:rgba(255,255,255,.10); }
       .pcp-current-dot { flex:0 0 auto; width:7px; height:7px; border-radius:50%; background:#2ecc71; box-shadow:0 0 0 2px rgba(46,204,113,.25); }
       .pcp-current-none { font-size:12px; color:#7d8bb0; padding:10px 4px; }
-      .pcp-cur-slots { display:grid; grid-template-columns:repeat(auto-fill, minmax(176px, 1fr)); gap:8px; }
+      .pcp-cur-slots { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; }   /* three cards a row: nine slots = three even rows */
       .pcp-cur-slot { min-width:0; padding:8px; border-radius:12px; background:rgba(8,12,24,.45); border:1px solid rgba(255,255,255,.06); }
       .pcp-cur-slot.empty { opacity:.55; }
-      .pcp-cur-slot-head { display:flex; align-items:center; gap:7px; margin-bottom:7px; min-height:26px; }
-      .pcp-cur-item { width:26px; height:26px; border-radius:7px; object-fit:cover; flex:0 0 auto; border:1px solid rgba(255,255,255,.10); background:#0d1322; }
-      .pcp-cur-slot-name { flex:1 1 auto; min-width:0; font-size:12px; font-weight:700; color:#cfd8f7; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .pcp-cur-cells { display:flex; gap:5px; }
-      .pcp-cur-cell { width:36px; height:36px; border-radius:9px; overflow:hidden; border:1px solid rgba(255,255,255,.14); background:#0d1322; }
+      .pcp-cur-slot-head { display:flex; align-items:center; gap:6px; margin-bottom:6px; min-height:20px; }
+      .pcp-cur-item { width:20px; height:20px; border-radius:6px; object-fit:cover; flex:0 0 auto; border:1px solid rgba(255,255,255,.10); background:#0d1322; }
+      .pcp-cur-slot-name { flex:1 1 auto; min-width:0; font-size:11px; font-weight:700; color:#cfd8f7; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .pcp-cur-cells { display:grid; gap:4px; }   /* columns are set per card: at least four, each cell square and no bigger than 30px */
+      .pcp-cur-cell { width:100%; aspect-ratio:1/1; border-radius:8px; overflow:hidden; border:1px solid rgba(255,255,255,.14); background:#0d1322; }
       .pcp-cur-cell img { display:block; width:100%; height:100%; object-fit:cover; }
       .pcp-cur-cell.open { border-style:dashed; border-color:rgba(255,255,255,.18); background:transparent; }
       .pcp-cur-cell.open.off { opacity:.45; }
@@ -1186,6 +1186,7 @@
       eq.crystals.forEach((c) => { byPos[c.pos] = c; });
       eq.openSlots.forEach((o) => { openBy[o.pos] = o; });
       const total = Math.max(eq.slotCount, ...eq.crystals.map((c) => c.pos));
+      cells.style.gridTemplateColumns = 'repeat(' + Math.max(4, total) + ', minmax(0, 30px))';
       for (let pos = 1; pos <= total; pos++) {                    // every position, left to right, filled or not
         const cr = byPos[pos];
         const cell = curEl('div', 'pcp-cur-cell');
