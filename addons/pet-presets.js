@@ -152,7 +152,7 @@
 
   const TEAM_KEYS = ['attack', 'pvp_attack', 'defense'];
   const TEAM_LABELS = { attack: 'PvE Attack', pvp_attack: 'PvP Attack', defense: 'PvP Defense' };
-  const SLOT_IDS = ['1', '2', '3'];
+  const SLOT_IDS = ['1', '2', '3', '4'];   // up to four main pets
   const LINK_LEVELS = ['1', '2'];
   // A and B are the Attack and Defense sigils; C is the Elemental Orb (same logic, same endpoints).
   const SIGIL_SLOTS = ['attack', 'defense', 'elemental'];
@@ -788,7 +788,7 @@
 
   function scanEquippedPetSlots(doc, teamKey) {
     const section = findSectionByTitle(doc, TEAM_LABELS[teamKey] + ' Team');
-    const slots = { '1': null, '2': null, '3': null };
+    const slots = { '1': null, '2': null, '3': null, '4': null };
     if (!section) return slots;
     section.querySelectorAll('.pet-card[data-pet-inv-id]').forEach((card) => {
       const btn = Array.from(card.querySelectorAll('button')).find((b) =>
@@ -877,7 +877,8 @@
   }
 
   function slotsEqual(a, b) {
-    return SLOT_IDS.every((s) => (a[s] ? a[s].invId : null) === (b[s] ? b[s].invId : null));
+    // A slot the preset never recorded (saved before slot 4 existed) is not compared.
+    return SLOT_IDS.every((s) => !has(a, s) || (a[s] ? a[s].invId : null) === (b[s] ? b[s].invId : null));
   }
 
   function presetSigilsMatch(preset, liveSlots) {
@@ -1703,6 +1704,7 @@
       const missingIds = new Set();
 
       SLOT_IDS.forEach((slotId) => {
+        if (!has(preset.slots, slotId)) return;   // never recorded (older preset): leave this slot as it is
         const want = preset.slots[slotId];
         const cur = current[slotId];
         const wantId = want ? want.invId : null;
@@ -1916,19 +1918,23 @@
       .pp-current-n { flex:0 0 auto; font-size:10px; font-weight:800; padding:1px 6px; border-radius:999px; background:rgba(255,255,255,.10); }
       .pp-current-dot { flex:0 0 auto; width:7px; height:7px; border-radius:50%; background:#2ecc71; box-shadow:0 0 0 2px rgba(46,204,113,.25); }
       .pp-current-none { font-size:12px; color:#7d8bb0; padding:10px 4px; }
-      .pp-cur-pets { display:grid; grid-template-columns:repeat(auto-fit, minmax(118px, 1fr)); gap:10px; }
-      .pp-cur-pet { min-width:0; display:flex; flex-direction:column; align-items:center; gap:6px; padding:11px 8px 10px; text-align:center;
+      .pp-cur-pets { display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:12px; }
+      .pp-cur-pet { min-width:0; display:flex; flex-direction:column; align-items:center; gap:4px; padding:10px 10px 11px; text-align:center;
         border-radius:12px; background:rgba(8,12,24,.45); border:1px solid rgba(255,255,255,.06); }
-      .pp-cur-pet.empty { opacity:.5; justify-content:center; min-height:132px; border-style:dashed; }
-      .pp-cur-pet img { width:76px; height:76px; border-radius:12px; object-fit:cover; border:1px solid rgba(255,255,255,.12); background:#0d1322; }
-      .pp-cur-name { font-size:12px; font-weight:700; color:#e6ecff; line-height:1.25; word-break:break-word; }
+      .pp-cur-pet.empty { opacity:.5; justify-content:center; min-height:150px; border-style:dashed; }
+      .pp-cur-art { position:relative; width:100%; }
+      .pp-cur-art > img { display:block; width:100%; height:auto; aspect-ratio:1/1; border-radius:12px; object-fit:cover; background:#0d1322; box-shadow:inset 0 0 0 1px rgba(255,255,255,.1); }
+      .pp-cur-dock { position:absolute; left:50%; bottom:-17px; transform:translateX(-50%); display:flex; align-items:center; gap:7px; padding:3px;
+        border-radius:999px; background:#0d1322; border:1px solid rgba(137,116,255,.55); box-shadow:0 4px 12px rgba(0,0,0,.45); }
+      .pp-cur-chain { display:flex; color:#b3a4ff; }
+      .pp-cur-orb { width:28px; height:28px; border-radius:50%; overflow:hidden; box-sizing:border-box; background:#0d1322; border:1px solid rgba(255,255,255,.22);
+        display:flex; align-items:center; justify-content:center; font-size:13px; color:#9caad0; }
+      .pp-cur-orb img { width:100%; height:100%; object-fit:cover; display:block; }
+      .pp-cur-orb.empty { border:1.5px dashed rgba(255,255,255,.35); }
+      .pp-cur-orb.locked { background:#171313; border-color:rgba(138,106,74,.6); color:#c9a06a; font-size:11px; }
+      .pp-cur-name { font-size:13px; font-weight:700; color:#e6ecff; line-height:1.25; word-break:break-word; }
+      .pp-cur-name.docked { margin-top:20px; }
       .pp-cur-meta { font-size:11px; color:#9caad0; }
-      .pp-cur-links { display:flex; gap:6px; justify-content:center; margin-top:2px; }
-      .pp-cur-link { width:38px; height:38px; border-radius:9px; overflow:hidden; background:#0d1322; border:1px solid rgba(255,255,255,.14);
-        display:flex; align-items:center; justify-content:center; font-size:13px; color:#5f6890; }
-      .pp-cur-link img { width:100%; height:100%; object-fit:cover; display:block; }
-      .pp-cur-link.empty { border-style:dashed; opacity:.55; }
-      .pp-cur-link.locked { background:#171313; color:#8a6a4a; opacity:.75; }
       .pp-row{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px;
         background:#11192d; border:1px solid rgba(255,255,255,.06); border-radius:14px; margin-bottom:10px; flex-wrap:wrap; }
       .pp-row-name{ font-weight:800; }
@@ -2214,30 +2220,34 @@
   }
   async function loadCurrentFor(teamKey, force) {
     const live = await readLiveTeam(teamKey, force);
-    const pets = SLOT_IDS.map((sid) => live.slots[sid] || null);   // keep empty slots so the three positions stay visible
-    // Linked pets: read each main's Link 1 / Link 2 (same endpoint the editor and badges use). A failed read just leaves that pet without link tiles.
-    const infos = await mapLimit(pets, 3, (p) => (p ? fetchLinkInfo(p.invId, !!force) : null));
+    const pets = SLOT_IDS.map((sid) => live.slots[sid] || null);   // keep empty slots so every position stays visible
+    // Linked pets: read each main's Link 1 / Link 2 (same endpoint the editor and badges use). A failed read just leaves that pet without a dock.
+    const infos = await mapLimit(pets, 4, (p) => (p ? fetchLinkInfo(p.invId, !!force) : null));
     const withLinks = pets.map((p, i) => (p ? Object.assign({}, p, { linkInfo: infos[i] || null }) : null));
     return { pets: withLinks, count: withLinks.filter(Boolean).length };
   }
-  // The Link 1 / Link 2 tiles under a pet on the Current card.
-  function curLinksEl(info) {
-    const row = curEl('div', 'pp-cur-links');
-    LINK_LEVELS.forEach((lvl) => {
-      const unlocked = !!info.unlocked[lvl];
-      const sub = info.links[lvl];
-      const tile = curEl('div', 'pp-cur-link' + (!unlocked ? ' locked' : (sub ? '' : ' empty')));
-      if (!unlocked) { tile.textContent = '\ud83d\udd12'; tile.title = 'Link ' + lvl + ': locked'; }
-      else if (sub && sub.image) {
-        const img = document.createElement('img');
-        img.src = sub.image; img.alt = sub.name;
-        tile.appendChild(img);
-        tile.title = 'Link ' + lvl + ': ' + sub.name;
-      } else if (sub) { tile.textContent = '\ud83d\udc3e'; tile.title = 'Link ' + lvl + ': ' + sub.name; }
-      else { tile.textContent = '+'; tile.title = 'Link ' + lvl + ': none'; }
-      row.appendChild(tile);
-    });
-    return row;
+  // One link orb: the linked pet's art, a dashed circle when empty, a lock when the slot isn't unlocked. The name is the hover text.
+  function curOrbEl(info, lvl) {
+    const unlocked = !!info.unlocked[lvl];
+    const sub = info.links[lvl];
+    const orb = curEl('div', 'pp-cur-orb' + (!unlocked ? ' locked' : (sub ? '' : ' empty')));
+    if (!unlocked) { orb.textContent = '\ud83d\udd12'; orb.title = 'Link ' + lvl + ': locked'; }
+    else if (sub && sub.image) {
+      const img = document.createElement('img');
+      img.src = sub.image; img.alt = sub.name;
+      orb.appendChild(img);
+      orb.title = 'Link ' + lvl + ': ' + sub.name;
+    } else if (sub) { orb.textContent = '\ud83d\udc3e'; orb.title = 'Link ' + lvl + ': ' + sub.name; }
+    else { orb.textContent = '+'; orb.title = 'Link ' + lvl + ': none'; }
+    return orb;
+  }
+  // The capsule that straddles the bottom edge of the art: Link 1, a chain, Link 2.
+  function curDockEl(info) {
+    const dock = curEl('div', 'pp-cur-dock');
+    const chain = curEl('span', 'pp-cur-chain');
+    chain.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M10 14a4 4 0 005.6 0l3-3a4 4 0 00-5.6-5.6l-1 1"/><path d="M14 10a4 4 0 00-5.6 0l-3 3a4 4 0 005.6 5.6l1-1"/></svg>';
+    dock.append(curOrbEl(info, '1'), chain, curOrbEl(info, '2'));
+    return dock;
   }
   function paintCurrentBody(body, d, teamKey) {
     if (!d.count) { body.appendChild(curEl('div', 'pp-current-none', 'No pets on ' + TEAM_LABELS[teamKey] + '.')); return; }
@@ -2247,10 +2257,12 @@
       const card = curEl('div', 'pp-cur-pet');
       const img = document.createElement('img');
       img.src = p.image; img.alt = p.name;
+      const art = curEl('div', 'pp-cur-art');
+      art.appendChild(img);
+      if (p.linkInfo) art.appendChild(curDockEl(p.linkInfo));
       const meta = [p.level ? 'Lv ' + p.level : '', p.stars ? p.stars + '\u2605' : ''].filter(Boolean).join(' \u00b7 ');
-      card.append(img, curEl('div', 'pp-cur-name', p.name));
+      card.append(art, curEl('div', 'pp-cur-name' + (p.linkInfo ? ' docked' : ''), p.name));
       if (meta) card.appendChild(curEl('div', 'pp-cur-meta', meta));
-      if (p.linkInfo) card.appendChild(curLinksEl(p.linkInfo));
       grid.appendChild(card);
     });
     body.appendChild(grid);
@@ -2318,7 +2330,7 @@
       const nLinks = countSet(preset.links);
       const nSigils = countSet(preset.sigils);
 
-      const meta = [`${filled}/3 pets`];
+      const meta = [`${filled}/${SLOT_IDS.length} pets`];
       if (nLinks) meta.push(`${nLinks} link${nLinks === 1 ? '' : 's'}`);
       if (nSigils) meta.push(`${nSigils} sigil${nSigils === 1 ? '' : 's'}`);
 
@@ -3718,7 +3730,7 @@ function openLinkChooser(mainInvId, level, info) {
         id: makePresetId(),
         version: 3,
         name: name.trim() || 'Untitled preset',
-        slots: { '1': null, '2': null, '3': null },
+        slots: { '1': null, '2': null, '3': null, '4': null },
         links: {},
         sigils: {},
         meta: blankMeta(),
