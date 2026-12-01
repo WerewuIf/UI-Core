@@ -1923,6 +1923,12 @@
       .pp-cur-pet img { width:76px; height:76px; border-radius:12px; object-fit:cover; border:1px solid rgba(255,255,255,.12); background:#0d1322; }
       .pp-cur-name { font-size:12px; font-weight:700; color:#e6ecff; line-height:1.25; word-break:break-word; }
       .pp-cur-meta { font-size:11px; color:#9caad0; }
+      .pp-cur-links { display:flex; gap:6px; justify-content:center; margin-top:2px; }
+      .pp-cur-link { width:38px; height:38px; border-radius:9px; overflow:hidden; background:#0d1322; border:1px solid rgba(255,255,255,.14);
+        display:flex; align-items:center; justify-content:center; font-size:13px; color:#5f6890; }
+      .pp-cur-link img { width:100%; height:100%; object-fit:cover; display:block; }
+      .pp-cur-link.empty { border-style:dashed; opacity:.55; }
+      .pp-cur-link.locked { background:#171313; color:#8a6a4a; opacity:.75; }
       .pp-row{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px;
         background:#11192d; border:1px solid rgba(255,255,255,.06); border-radius:14px; margin-bottom:10px; flex-wrap:wrap; }
       .pp-row-name{ font-weight:800; }
@@ -2209,7 +2215,29 @@
   async function loadCurrentFor(teamKey, force) {
     const live = await readLiveTeam(teamKey, force);
     const pets = SLOT_IDS.map((sid) => live.slots[sid] || null);   // keep empty slots so the three positions stay visible
-    return { pets, count: pets.filter(Boolean).length };
+    // Linked pets: read each main's Link 1 / Link 2 (same endpoint the editor and badges use). A failed read just leaves that pet without link tiles.
+    const infos = await mapLimit(pets, 3, (p) => (p ? fetchLinkInfo(p.invId, !!force) : null));
+    const withLinks = pets.map((p, i) => (p ? Object.assign({}, p, { linkInfo: infos[i] || null }) : null));
+    return { pets: withLinks, count: withLinks.filter(Boolean).length };
+  }
+  // The Link 1 / Link 2 tiles under a pet on the Current card.
+  function curLinksEl(info) {
+    const row = curEl('div', 'pp-cur-links');
+    LINK_LEVELS.forEach((lvl) => {
+      const unlocked = !!info.unlocked[lvl];
+      const sub = info.links[lvl];
+      const tile = curEl('div', 'pp-cur-link' + (!unlocked ? ' locked' : (sub ? '' : ' empty')));
+      if (!unlocked) { tile.textContent = '\ud83d\udd12'; tile.title = 'Link ' + lvl + ': locked'; }
+      else if (sub && sub.image) {
+        const img = document.createElement('img');
+        img.src = sub.image; img.alt = sub.name;
+        tile.appendChild(img);
+        tile.title = 'Link ' + lvl + ': ' + sub.name;
+      } else if (sub) { tile.textContent = '\ud83d\udc3e'; tile.title = 'Link ' + lvl + ': ' + sub.name; }
+      else { tile.textContent = '+'; tile.title = 'Link ' + lvl + ': none'; }
+      row.appendChild(tile);
+    });
+    return row;
   }
   function paintCurrentBody(body, d, teamKey) {
     if (!d.count) { body.appendChild(curEl('div', 'pp-current-none', 'No pets on ' + TEAM_LABELS[teamKey] + '.')); return; }
@@ -2222,6 +2250,7 @@
       const meta = [p.level ? 'Lv ' + p.level : '', p.stars ? p.stars + '\u2605' : ''].filter(Boolean).join(' \u00b7 ');
       card.append(img, curEl('div', 'pp-cur-name', p.name));
       if (meta) card.appendChild(curEl('div', 'pp-cur-meta', meta));
+      if (p.linkInfo) card.appendChild(curLinksEl(p.linkInfo));
       grid.appendChild(card);
     });
     body.appendChild(grid);
