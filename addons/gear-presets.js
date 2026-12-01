@@ -670,11 +670,13 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
       .gp-current-n { flex:0 0 auto; font-size:10px; font-weight:800; padding:1px 6px; border-radius:999px; background:rgba(255,255,255,.10); }
       .gp-current-dot { flex:0 0 auto; width:7px; height:7px; border-radius:50%; background:#2ecc71; box-shadow:0 0 0 2px rgba(46,204,113,.25); }
       .gp-current-none { font-size:12px; color:#7d8bb0; padding:10px 4px; }
-      .gp-cur-items { display:grid; grid-template-columns:repeat(auto-fill, minmax(104px, 1fr)); gap:8px; }
-      .gp-cur-item { min-width:0; display:flex; flex-direction:column; align-items:center; gap:6px; padding:9px 6px 8px; text-align:center;
-        border-radius:12px; background:rgba(8,12,24,.45); border:1px solid rgba(255,255,255,.06); }
-      .gp-cur-item img { width:52px; height:52px; border-radius:10px; object-fit:cover; border:1px solid rgba(255,255,255,.12); background:#0d1322; }
-      .gp-cur-name { font-size:11px; line-height:1.25; color:#cfd8f7; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; word-break:break-word; }
+      .gp-cur-items { display:grid; grid-template-columns:repeat(10, minmax(0, 1fr)); gap:12px; max-width:468px; margin:0 auto; }   /* 5 tiles a row (each spans 2 columns), the second row's four centred; tiles shrink with the panel and stop growing at ~84px */
+      .gp-cur-slot { grid-column:span 2; min-width:0; display:flex; flex-direction:column; align-items:center; gap:6px; }
+      .gp-cur-art { width:100%; aspect-ratio:1/1; border-radius:10px; overflow:hidden; background:#0d1322; box-shadow:inset 0 0 0 1px rgba(255,255,255,.12); }
+      .gp-cur-art img { display:block; width:100%; height:100%; object-fit:cover; }
+      .gp-cur-slot.empty .gp-cur-art { background:transparent; box-shadow:none; border:1.5px dashed rgba(255,255,255,.22); }
+      .gp-cur-slotname { max-width:100%; font-size:11px; font-weight:700; line-height:1.25; color:#cfd8f7; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .gp-cur-slot.empty .gp-cur-slotname { color:#7d8bb0; font-weight:600; }
       .gp-row{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px;
         background:#11192d; border:1px solid rgba(255,255,255,.06); border-radius:14px; margin-bottom:10px; flex-wrap:wrap; }
       .gp-row-name{ font-weight:800; }
@@ -855,19 +857,27 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
     return e;
   }
   async function loadCurrentFor(setKey, force) {
-    const items = Object.values(scanEquippedSnapshot(await getContextDoc(setKey, force)));
-    return { items, count: items.length };
+    const slots = scanEquippedSnapshot(await getContextDoc(setKey, force));   // { slotId: { name, image } }
+    return { slots, count: Object.keys(slots).length };
   }
+  // Every equipment slot in its fixed order (so the layout never shifts), art first; the slot name is the only text and the item name is the hover text.
   function paintCurrentBody(body, d, setKey) {
-    if (!d.items.length) { body.appendChild(curEl('div', 'gp-current-none', 'Nothing equipped in ' + SET_LABELS[setKey] + '.')); return; }
+    if (!d.count) { body.appendChild(curEl('div', 'gp-current-none', 'Nothing equipped in ' + SET_LABELS[setKey] + '.')); return; }
     const grid = curEl('div', 'gp-cur-items');
-    d.items.forEach((it) => {
-      const card = curEl('div', 'gp-cur-item');
-      card.title = it.name;
-      const img = document.createElement('img');
-      img.src = it.image; img.alt = it.name;
-      card.append(img, curEl('span', 'gp-cur-name', it.name));
-      grid.appendChild(card);
+    const perRow = 5, rest = SLOT_DEFS.length - perRow;
+    SLOT_DEFS.forEach((def, i) => {
+      const it = d.slots[def.id] || null;
+      const tile = curEl('div', 'gp-cur-slot' + (it ? '' : ' empty'));
+      if (i === perRow && rest > 0 && rest < perRow) tile.style.gridColumn = (1 + (perRow - rest)) + ' / span 2';   // centre the short second row
+      tile.title = def.label + ' \u2014 ' + (it ? it.name : 'empty');
+      const art = curEl('div', 'gp-cur-art');
+      if (it) {
+        const img = document.createElement('img');
+        img.src = it.image; img.alt = it.name;
+        art.appendChild(img);
+      }
+      tile.append(art, curEl('span', 'gp-cur-slotname', def.type === 'class-weapon' ? 'Class Wpn' : def.label));
+      grid.appendChild(tile);
     });
     body.appendChild(grid);
   }
