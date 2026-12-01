@@ -1918,7 +1918,7 @@
       .pp-current-n { flex:0 0 auto; font-size:10px; font-weight:800; padding:1px 6px; border-radius:999px; background:rgba(255,255,255,.10); }
       .pp-current-dot { flex:0 0 auto; width:7px; height:7px; border-radius:50%; background:#2ecc71; box-shadow:0 0 0 2px rgba(46,204,113,.25); }
       .pp-current-none { font-size:12px; color:#7d8bb0; padding:10px 4px; }
-      .pp-cur-pets { display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:12px; }
+      .pp-cur-pets { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:12px; }   /* one column per main slot (4), so they never wrap to a second row */
       .pp-cur-pet { min-width:0; display:flex; flex-direction:column; align-items:center; gap:4px; padding:10px 10px 11px; text-align:center;
         border-radius:12px; background:rgba(8,12,24,.45); border:1px solid rgba(255,255,255,.06); }
       .pp-cur-pet.empty { opacity:.5; justify-content:center; min-height:150px; border-style:dashed; }
