@@ -44,6 +44,23 @@ You should now see the buttons in the bottom-right corner: **💎 ⚔️ 🐾 �
 
 ---
 
+## Run several accounts at once (optional, new)
+
+Normally a browser holds one game login, so a second account in a second tab signs the first one out. With the **runner** feature each extra account gets its **own tab**, signed in separately, so Automator can run them in parallel while your own tab stays exactly as it is.
+
+1. In **Account Switcher**, save the login (email + password) of each extra account.
+2. Open the Automator panel → **Overview → Accounts**. Each account shows a status dot and its last line. Press **Open runner** for the one you want. A new tab opens and signs in by itself; leave it open (it can sit in the background).
+3. Use **Auto** on that card to start or stop its Automator. **Close runner** closes the tab.
+4. In the Automator, the account dropdown at the top switches the panel to that account's runner; **Copy settings** sends one group of settings to another account (and **Undo last copy** puts it back); the **Activity** tab can show one master log for all accounts.
+
+Good to know:
+- Needs Tampermonkey's request permission (`GM_xmlhttpRequest`); after an update Tampermonkey may ask you to accept it or reinstall the script once. Without it nothing changes: you simply have one account per browser as before.
+- A runner leaves out the layout tools (UI Cleanup, Battle page, Visuals) and the Account Switcher on purpose: it only needs to play.
+- Do not log in to the same account in your own tab and in a runner at the same time; Core will tell you instead of opening it.
+- This has been tested against a stand-in for the game, **not yet on the real site**. If a runner cannot sign in, open its console and run `Core.realm.probe()` and send the result.
+
+---
+
 ## Something not working?
 
 | Problem | Try this |
