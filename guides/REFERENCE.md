@@ -37,9 +37,9 @@ The owner is a game player maintaining this for themselves and a few friends. Th
 Repo: `https://github.com/WerewuIf/UI-Core` (public, branch `main`).
 
 ```
-core.user.js          TINY BOOTSTRAP (v4.0.1). The only thing installed in Tampermonkey. Loads core.js, caches it, swaps in new versions on the next load
+core.user.js          TINY BOOTSTRAP (v4.1.1). The only thing installed in Tampermonkey. Loads core.js, caches it, swaps in new versions on the next load. Also gives the page the request bridge and, in a runner tab, loads runner-boot.js first (§18)
 core.js               the real Core: loader + toolbox (plain script, not a userscript, ~55 KB). Found at the repo root OR in addons/ (the bootstrap tries both)
-addons.json           manifest: the list of addons (id, name, version, url, optional match/early)
+addons.json           manifest: the list of addons (id, name, version, url; optional match, early, button, order, realm, sha256: §11)
 addons/
   crystal-presets.js  💎 Crystal Presets (power-crystal setups per equipment piece)
   gear-presets.js     ⚔️ Gear Presets (equipment sets) + site quick-set integration
@@ -48,6 +48,11 @@ addons/
   battle.js           battle page restructure + AutoSlash (page-matched, early)
   automator.js        🤖 Automator (bosses, dungeons, duels, loot). Finds gear/crystal/pet presets through Core capabilities
   build-engine.js     🧮 Build Engine (no button): damage prediction + best gear/pets/links for a boss, apply/revert through Core.tx. Ported from the Veyra Build Optimizer v11.81 with the author's permission
+  cube-suite.js       Cube Suite (no dock icon: its panel sits on the page as a floating window); port of the Cube Suite userscript
+  stat-autobuilder.js Veyra Stat Auto-Builder as an addon (stat planner with safety checks and a journal; button + panel)
+  visuals-addition.js Visuals: sidebar order and wave gates, pet feeding, dungeon quick attack, artisans guild, black merchant ("realm": false)
+  account-switcher.js 👥 Account Switcher: saved logins, one-click switch ("realm": false; runners are opened from the Automator, §18)
+  runner-boot.js      NOT an addon and not in addons.json: core.user.js fetches and caches it only in a runner tab (§18)
 examples/addon-template.js   annotated starter for new addons
 README.md             BASIC end-user guide (install, use, troubleshoot). Keep it basic
 guides/REFERENCE.md   this guide (includes the coordination spec, §17)
@@ -57,7 +62,7 @@ tests/auto-build.browser.js   Playwright + Chromium: the real automator + Build 
 tests/build-engine.test.js, tests/fidelity.test.js   the engine against the fake game (jsdom; `tests/lib/env.js`, `tests/lib/game.js`, `tests/lib/t.js` are the harness)
 ```
 
-Versions: Core **3.8.1** (`version:` in `core.js`; ⚙️ shows "Core v3.8.1"), bootstrap **4.0.1**, crystal 1.5.1, gear 3.2.2, pet **2.8.0**, ui-cleanup 2.2.0, battle 15.10.
+Versions: Core **3.23.1** (`version:` in `core.js`; ⚙️ shows "Core v3.23.1"), bootstrap **4.1.1**. Addon versions: the `version` of each entry in `addons.json` (it is a label only, §11; a few have drifted from the number written inside the addon's own file). The paragraphs below are history.
 
 Core **3.14.1** / Battle **15.19** / Cube Suite **3.4.0**: `Core.me` is now the one place that knows the player's stamina / exp / level and keeps the top bar right (a fresh fetch beats a stale bar; see `Core.me` in §7), Battle Page and Cube Suite no longer write the bar themselves, addons can declare `"button": true|false` in `addons.json`, and addons that are skipped on a page are kept up to date and keep one fixed place in ⚙️ (§4, §11). Before that, Core **3.13.0** / Cube Suite **3.3.0**: `Core.potions` (shared, coordinated potion use, sidebar first then inventory), update-queue fix, and ⚙️ now lists addons that run without a button last and shows each button's real look (e.g. the Stat Builder's points badge) instead of a dot. Recent changes (all tested): Elemental Orb slot; hover ⋯ menus; loader rewrite (instant start from saved copy); Equipped badge that matches pets, links, sigils and orbs exactly on all three teams; apply on an already-matching team finishes at once, with request timeouts; one **Check for updates** button; Core updates itself like an addon; page scroll lock while a modal is open; `Core.me` (stamina, level, exp, gold, server clock, pid from the top bar) and `Core.csrf` (one registry for CSRF tokens); `Core.keepAlive` (Web Lock + loopback WebRTC + silent audio, to keep a background tab alive), `Core.lock` (Web Lock hold/steal/release/elect) and `Core.tab` (main-tab / idle-tab election with take-over, built on Core.lock). Addons not yet migrated to them: pet-presets still keeps its own sigil token.
 
@@ -119,7 +124,7 @@ How an update lands: a saved copy always starts instantly (the page never waits 
 
 **Check for updates (⚙️)** is the single manual control (there is no per-addon refresh and no Clear cache). It re-reads the manifest, fetches Core and every enabled addon that applies to the current page, compares with the saved copies, and says *"Everything is up to date"* or *"Update ready: Core, Pet Presets — click here to reload"*. Addons that don't match the current page (state "skipped") were never downloaded and are left out, so they can't show a false "update ready".
 
-**Loader 4.1 and permissions.** `core.user.js` 4.1.0 asks Tampermonkey for `GM_xmlhttpRequest` and `unsafeWindow` (and `@connect demonicscans.org`); runners need them. Tampermonkey updates the script by itself, but a changed permission list may need the user to accept it or to reinstall the script once. With no grants the loader behaves exactly as 4.0 (one account per browser, no runners); nothing else changes for a user who never opens a runner. When the grants are present Core is injected into the *page* world (an inline `<script>`), because Core reads page globals (`expPotionSettings`, `PET_SIGIL_CSRF`). A runner also runs `runner-boot.js` (it sits next to `core.js`; saved copy in `coreboot:realm`, a few KB, refreshed in the background; the very first runner waits for the network once). A runner never re-checks or rewrites `core.js` / addon copies (`coreboot:code`, 260 KB): the user's own tab does that once, so N runners do not write the same big keys N times.
+**Loader 4.1 and permissions.** `core.user.js` 4.1.1 asks Tampermonkey for `GM_xmlhttpRequest` and `unsafeWindow` (and `@connect demonicscans.org`); runners need them. Tampermonkey updates the script by itself, but a changed permission list may need the user to accept it or to reinstall the script once. With no grants the loader behaves exactly as 4.0 (one account per browser, no runners); nothing else changes for a user who never opens a runner. When the grants are present Core is injected into the *page* world (an inline `<script>`), because Core reads page globals (`expPotionSettings`, `PET_SIGIL_CSRF`). A runner also runs `runner-boot.js` (it sits next to `core.js`; saved copy in `coreboot:realm`, a few KB, refreshed in the background; the very first runner waits for the network once). A runner never re-checks or rewrites `core.js` / addon copies (`coreboot:code`, 260 KB): the user's own tab does that once, so N runners do not write the same big keys N times.
 
 **Core's bootstrap** (`core.user.js`): looks for `core.js` at the repo root, then in `addons/`. Never saves a `core.js` that doesn't parse. If a saved copy throws on start it is set aside (`coreboot:bad`) and the last copy that survived 4 s (`coreboot:good`) runs instead. Keys: `coreboot:code|good|bad`. The first-ever load is the only time the page waits on GitHub.
 
@@ -165,10 +170,10 @@ That's a 🔧 button in the floating row that opens a panel.
 **2. List it in `addons.json`:**
 
 ```json
-{ "id": "my-addon", "name": "My Addon", "version": "1.0.0", "url": "addons/my-addon.js" }
+{ "id": "my-addon", "name": "My Addon", "version": "1.0.0", "url": "addons/my-addon.js", "button": true, "realm": false }
 ```
 
-Add `"match": "^/pets\\.php"` if it only belongs on certain pages (§11).
+`"button": true` because it puts a button on the dock (leave it out or say `false` for a background addon). `"realm": false` keeps it out of runner tabs, the extra-account tabs (§18): right for an addon that only adds UI for the user's own page; leave it out if the addon has to work there. Add `"match": "^/pets\\.php"` if it only belongs on certain pages (§11).
 
 **3. Commit, then reload the site twice** (the first reload fetches the new manifest, the second runs the addon). After that, edits to the file are picked up on their own; no `addons.json` change is needed (see §4).
 
