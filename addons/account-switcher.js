@@ -1,4 +1,4 @@
-/* Account Switcher 1.3.0 — Core addon (rewrite of the standalone "Account Switcher Drawer" userscript).
+/* Account Switcher 1.3.3 — Core addon (rewrite of the standalone "Account Switcher Drawer" userscript).
  * Loaded by core.user.js; `Core` is in scope. No @require / header needed.
  * Floating 👥 button + panel (Core.float). Save accounts (alias, username/email, password) and switch with one click:
  * the addon signs out and signs in with background requests, then reloads the page. No DOM patching.
@@ -8,8 +8,11 @@
  *   (or by ticking "I'm signed in as this account" when adding one).
  * - The Add dialog detects the player you are signed in as right now (Core.player.info: name, level, profile picture),
  *   fills in the alias, and keeps whatever you typed if you cancel (in memory only, until the page reloads).
- * - Runner tab (1.3.0): a card of another account also offers "Run in a runner tab": that account runs in its OWN tab at the same time (own cookie
- *   jar, own Auto switch), signed in with the login saved here. This addon is not loaded in a runner (one account per tab): it lives in your tab.
+ * - Markup (1.3.1): the card is a mouse target; the keyboard target is the real "Switch →" button inside it.
+ * - Collapser (1.3.2): the cards sit in a collapsible "👥 Accounts" card laid out like the approved mockup's (and the Automator's) Accounts card: title on
+ *   the left, one status dot per account and "N of M auto on" on the right, the chevron (▾ shut, ▴ open) at the far right. Open / shut is remembered.
+ * - Cards (1.3.3): back to the plain card (avatar, alias, email, Switch → / Active, level). The runner row is gone (no Runner open / Auto / Show / Close):
+ *   runner tabs and each account's Auto are run from the Automator's Accounts card. A small status dot sits at the top right of each card instead.
  * - The login and logout pages are read at switch time (their forms, csrf_token included); CFG below only lists where they live.
  *
  * SECURITY: passwords are stored in plain text in this browser's localStorage, the same storage the game's own
@@ -77,12 +80,12 @@ Core.ui.css(ID, `
   .as-card{ display:flex; flex-direction:column; gap:10px; position:relative; outline:none;
     background:#11192d; border:1px solid rgba(255,255,255,.06); border-radius:16px; padding:12px;
     transition:transform .15s ease, box-shadow .15s ease, border-color .15s ease, background .15s ease; }
-  /* The whole card is the button (same hover feel as the other presets' cards). */
-  .as-card[role=button]{ cursor:pointer; }
-  .as-card[role=button]:hover, .as-card[role=button]:focus-visible{
+  /* The whole card is a click target (same hover feel as the other presets' cards); the keyboard / screen-reader target is the
+     real "Switch →" button inside it. The card itself is not role=button (it has its own ⋯ menu button). */
+  .as-card.pick{ cursor:pointer; }
+  .as-card.pick:hover, .as-card.pick:focus-within{
     transform:translateY(-2px); border-color:rgba(110,168,255,.3); box-shadow:0 8px 20px rgba(0,0,0,.35); background:#141d38; }
-  .as-card[role=button]:focus-visible{ box-shadow:0 0 0 2px rgba(110,168,255,.45) inset, 0 8px 20px rgba(0,0,0,.35); }
-  .as-card[role=button]:active{ transform:translateY(0); }
+  .as-card.pick:active{ transform:translateY(0); }
   .as-card.active{ border-color:rgba(51,181,127,.55); background:linear-gradient(180deg,#132a22,#11192d 70%); }
 
   .as-card-top{ display:flex; justify-content:space-between; align-items:flex-start; }
@@ -94,6 +97,8 @@ Core.ui.css(ID, `
     width:28px; height:28px; border-radius:9px; opacity:0; transition:opacity .15s ease, background .15s ease; }
   .as-card:hover .as-more, .as-more:focus-visible, .as-more[data-core-menu-anchor]{ opacity:1; }
   .as-more:hover{ background:rgba(255,255,255,.08); color:#fff; }
+  .as-card-side{ display:flex; align-items:center; gap:6px; height:28px; }
+  .as-card-side .as-sdot{ width:10px; height:10px; margin-right:2px; }
   @media (hover:none){ .as-more{ opacity:1; } }
 
   /* Text takes the spare height, so every card in a row is the same height and the footers line up. */
@@ -103,17 +108,25 @@ Core.ui.css(ID, `
   .as-card-foot{ border-top:1px solid rgba(255,255,255,.06); padding-top:9px; font:700 12px Arial,sans-serif;
     display:flex; justify-content:space-between; align-items:center; gap:8px; }
   .as-lv{ color:#9caad0; font:700 11px Arial,sans-serif; }
-  .as-go{ display:inline-block; color:#8fa0ff; transition:transform .15s ease, color .15s ease; }
+  .as-go{ display:inline-block; background:none; border:none; padding:0; font:inherit; cursor:pointer; color:#8fa0ff; transition:transform .15s ease, color .15s ease; }
+  .as-go:focus-visible{ outline:2px solid rgba(110,168,255,.7); outline-offset:3px; border-radius:6px; }
   .as-card:hover .as-go{ transform:translateX(3px); color:#b7c3ff; }
   .as-live{ color:#8ee6a8; }
-  .as-run{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; font:700 11.5px Arial,sans-serif; color:#9caad0; }
-  .as-rdot{ width:8px; height:8px; border-radius:50%; flex:0 0 auto; background:transparent; border:2px solid #6e7a9c; }
-  .as-rdot.on{ background:#33b57f; border-color:#33b57f; box-shadow:0 0 0 3px rgba(51,181,127,.2); }
-  .as-rb{ background:#0d1322; border:1px solid #27324f; color:#cfd8f7; font:700 11.5px Arial,sans-serif; padding:4px 10px; border-radius:999px; cursor:pointer; }
-  .as-rb:hover{ border-color:#3b4a73; }
-  .as-rb.danger{ color:#ff9aa6; }
-  .as-auto{ display:inline-flex; align-items:center; gap:6px; margin-left:auto; cursor:pointer; }
-  .as-auto input{ accent-color:#4b6dd0; }
+
+  /* The collapsible Accounts card: the approved mockup's .cat.ac header (title left, dots + summary right, chevron at the far right). */
+  .as-fold{ border:1px solid #6ea8ff; border-radius:10px; background:#11192d; margin-bottom:12px; overflow:hidden; }
+  .as-fold-h{ display:flex; align-items:center; gap:8px; width:100%; box-sizing:border-box; background:none; border:0; color:#eef3ff; text-align:left; padding:8px 12px; cursor:pointer; font:800 12.5px Arial,sans-serif; }
+  .as-fold-h:hover{ background:rgba(255,255,255,.025); }
+  .as-fold-h:focus-visible{ outline:2px solid rgba(110,168,255,.7); outline-offset:-2px; }
+  .as-fold-t{ flex:1; min-width:0; }
+  .as-fold-s{ display:flex; align-items:center; gap:5px; flex:0 0 auto; font:400 12px Arial,sans-serif; color:#8b97bd; }
+  .as-sdot{ width:9px; height:9px; border-radius:50%; flex:0 0 auto; background:#6e7a9c; }
+  .as-sdot.running{ background:#33b57f; box-shadow:0 0 0 3px rgba(51,181,127,.22); }
+  .as-sdot.none{ background:transparent; border:2px solid #6e7a9c; box-sizing:border-box; }
+  .as-fch{ flex:0 0 auto; width:12px; text-align:center; color:#8b97bd; font-size:12px; line-height:1; margin-left:3px; transition:transform .15s ease; }
+  .as-fold.open .as-fch{ transform:rotate(180deg); }
+  .as-fold-b{ padding:4px 12px 12px; }
+  .as-fold-b[hidden]{ display:none; }
 
   .as-form{ display:flex; flex-direction:column; gap:14px; }
   .as-form-head{ display:flex; align-items:center; gap:14px; }
@@ -413,31 +426,37 @@ function openIO() {
 }
 
 /* ----------------------------------------------------------------- runners --- */
-// A runner is the account's own tab (Core.runners / Core.realm). Its Auto switch is the Automator's run flag in THAT account's store: its runner
-// follows the flag by itself. Needs the account's player id (learned after a switch, or ticked when adding): the runner's URL carries it.
+// A runner is the account's own tab (Core.runners / Core.realm), opened and switched on from the Automator's Accounts card. Here it only feeds the
+// status dots: it needs the account's player id (learned after a switch, or ticked when adding): the runner's URL carries it.
 const runnerOf = (acc) => { try { const e = acc.pid && Core.runners ? Core.runners.get(acc.pid) : null; return e && e.realm ? e : null; } catch (_) { return null; } };
 const autoOf = (acc, e) => { try { const d = e && e.data && e.data.automator; if (d) return !!d.auto; return !!((Core.store.at(acc.pid, 'automator-state', { def: {} }).get() || {}).run); } catch (_) { return false; } };
-const why = (res, acc) => (res && res.reason === 'popup-blocked' ? 'Your browser blocked the new tab. Allow pop-ups for this site and try again.' : res && res.reason === 'live-in-your-tab' ? acc.alias + ' is already open in another normal tab of yours.' : 'Could not open ' + acc.alias + '\'s runner tab.');
-function runnerRow(acc) {
-  if (!Core.runners || !Core.realm || isActive(acc)) return null;
-  const stopper = (e) => e.stopPropagation();
-  if (!acc.pid) return h('div', { class: 'as-run', onclick: stopper }, h('span', { class: 'as-rdot' }), 'Runner tab: switch to this account once first, so its player id is known');
-  const e = runnerOf(acc), up = !!e, auto = autoOf(acc, e);
-  const openIt = (ev) => { ev.stopPropagation(); const res = Core.runners.open(acc.pid, { path: '/stats.php' }); if (!res || res.ok === false) Core.ui.toast(why(res, acc), false, 5000); };
-  return h('div', { class: 'as-run', onclick: stopper, 'data-pid': acc.pid },
-    h('span', { class: 'as-rdot' + (up ? ' on' : '') }), up ? 'Runner open' : 'No runner tab',
-    up ? h('button', { class: 'as-rb', type: 'button', onclick: openIt }, 'Show') : h('button', { class: 'as-rb', type: 'button', onclick: openIt }, 'Run in a runner tab'),
-    up ? h('button', { class: 'as-rb danger', type: 'button', onclick: (ev) => { ev.stopPropagation(); Core.runners.close(acc.pid); } }, 'Close') : null,
-    h('label', { class: 'as-auto', title: up ? 'The Automator of this account attacks on its own' : 'Switching Auto on opens a runner tab for this account', onclick: stopper },
-      h('input', { type: 'checkbox', checked: auto ? true : null, onclick: stopper, onchange: (ev) => {
-        const on = ev.target.checked;
-        Core.store.at(acc.pid, 'automator-state', { def: {} }).update((st) => { st.run = on; });
-        if (on && !runnerOf(acc)) { const res = Core.runners.open(acc.pid, { path: '/stats.php' }); if (!res || res.ok === false) Core.ui.toast(why(res, acc), false, 5000); }
-        Core.float.refresh(ID);
-      } }), 'Auto'));
-}
 
 /* ----------------------------------------------------------------- panel --- */
+// Open / shut of the Accounts card: one fixed key like the list itself (it has to survive switching players), never per player.
+const ui = Core.store('ui', { key: 'core:accountSwitcherUi', def: { open: true } });
+const foldOpen = () => { try { return ui.get().open !== false; } catch (_) { return true; } };
+// One dot per account, like the mockup's header: green = its Auto is on (and, for another account, its runner tab is up), plain = Auto off, ring = no runner tab.
+const dotTip = (acc, k) => (k === 'running' ? 'Auto is on' : k === 'none' ? 'No runner tab' : isActive(acc) ? 'This tab · Auto is off' : 'Runner tab open · Auto is off');
+const dotKind = (acc) => { try { const e = runnerOf(acc), auto = autoOf(acc, e); return isActive(acc) ? (auto ? 'running' : '') : !e ? 'none' : auto ? 'running' : ''; } catch (_) { return ''; } };
+const statusDot = (acc) => { const k = dotKind(acc), tip = dotTip(acc, k); return h('i', { class: 'as-sdot' + (k ? ' ' + k : ''), title: tip, role: 'img', 'aria-label': tip }); };
+function accountsFold(accounts, list) {
+  const kinds = accounts.map(dotKind), on = kinds.filter((k) => k === 'running').length;
+  const open = foldOpen();
+  const body = h('div', { class: 'as-fold-b', id: 'as-fold-body' }, list);
+  if (!open) body.hidden = true;
+  const chev = h('span', { class: 'as-fch', 'aria-hidden': 'true' }, '▾');
+  const head = h('button', { class: 'as-fold-h', type: 'button', 'aria-expanded': open ? 'true' : 'false', 'aria-controls': 'as-fold-body' },
+    h('span', { class: 'as-fold-t' }, '👥 Accounts'),
+    h('span', { class: 'as-fold-s' }, kinds.map((k) => h('i', { class: 'as-sdot' + (k ? ' ' + k : '') })), h('span', {}, on + ' of ' + accounts.length + ' auto on'), chev));
+  const box = h('div', { class: 'as-fold' + (open ? ' open' : '') }, head, body);
+  head.addEventListener('click', () => {
+    const now = !(box.classList.contains('open'));
+    box.classList.toggle('open', now); body.hidden = !now; head.setAttribute('aria-expanded', now ? 'true' : 'false');
+    try { ui.update((d) => { d.open = now; }); } catch (_) { /* the card still works for this page */ }
+  });
+  return box;
+}
+
 function accountCard(acc) {
   const active = isActive(acc);
   const more = h('button', { class: 'as-more', type: 'button', title: 'Edit or delete' }, '⋯');
@@ -449,16 +468,14 @@ function accountCard(acc) {
   // Older Core without hoverMenu falls back to the click-only menu.
   if (Core.ui.hoverMenu) Core.ui.hoverMenu(more, items);
   else more.addEventListener('click', (e) => { e.stopPropagation(); Core.ui.menu(more, items); });
-  const card = h('div', active ? { class: 'as-card active' } : { class: 'as-card', role: 'button', tabindex: '0', title: 'Switch to ' + acc.alias },
-    h('div', { class: 'as-card-top' }, avatar(acc), more),
+  const card = h('div', active ? { class: 'as-card active' } : { class: 'as-card pick', title: 'Switch to ' + acc.alias },
+    h('div', { class: 'as-card-top' }, avatar(acc), h('div', { class: 'as-card-side' }, more, statusDot(acc))),
     h('div', { class: 'as-card-text' }, h('div', { class: 'as-alias' }, acc.alias), h('div', { class: 'as-user' }, acc.username)),
-    h('div', { class: 'as-card-foot' }, active ? h('span', { class: 'as-live' }, '● Active') : h('span', { class: 'as-go' }, 'Switch →'),
-      acc.level ? h('span', { class: 'as-lv' }, 'LV ' + acc.level) : null),
-    runnerRow(acc));
+    h('div', { class: 'as-card-foot' }, active ? h('span', { class: 'as-live' }, '● Active') : h('button', { class: 'as-go', type: 'button', 'aria-label': 'Switch to ' + acc.alias }, 'Switch →'),
+      acc.level ? h('span', { class: 'as-lv' }, 'LV ' + acc.level) : null));
   if (!active) {
     const pick = () => openSwitch(acc);
-    card.addEventListener('click', pick);
-    card.addEventListener('keydown', (e) => { if (e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pick(); } });
+    card.addEventListener('click', pick);   // also what Enter / Space on the "Switch →" button reaches (its click bubbles here)
   }
   return card;
 }
@@ -484,7 +501,7 @@ Core.float.add({
       : null;
 
     el.replaceChildren(...[
-      top, list,
+      top, accounts.length ? accountsFold(accounts, list) : list,
       h('div', { class: 'core-footer' },
         btn('⇅ Import / Export', 'soft', openIO),
         h('div', { class: 'core-spacer' }),
