@@ -28,8 +28,8 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.17.1',
-  // Offered to other addons through Core capabilities (guides/CAPABILITIES.md):
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.18.1',
+  // Offered to other addons through Core capabilities (guides/REFERENCE.md §9, "Capabilities"):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
     'automator.status': { fn: api.status, doc: 'what the automator is doing right now', returns: 'string' },
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.17.1';
+const ID = 'automator', VERSION = '1.18.1';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -234,6 +234,14 @@ const log = (m, k, g) => Log.add(m, k, g);   // g = a group name: lines of one g
 
 /* ---- status for the user's OTHER tabs (Core.runners carries status only: is this account's tab open, is Auto on, what state, the last line).
  * The Overview card of another account reads this; its settings and log are read straight from this account's stores through Core.store.at. ---- */
+/* the boss this tab is attacking right now and how far it is towards its damage cap (the Overview hero uses the same numbers) */
+function bossNow() {
+  try {
+    const cur = Engine.current(); if (!cur) return null;
+    const ev = Board.get(cur.low) || {}, cap = bossCap(cur.low), dmg = Math.max(0, Math.max(ev.userDmg || 0, Board.dealt(cur)) - Board.base(cur.low));
+    return { name: String(cur.name), pct: cap > 0 ? Math.round(Math.min(100, dmg / cap * 100)) : 0 };
+  } catch (_) { return null; }
+}
 const Pub = (() => {
   let t = 0;
   function now() {
@@ -241,7 +249,8 @@ const Pub = (() => {
     try {
       if (!Core.runners || !Core.runners.publish) return;
       const rows = Log.all(), last = rows[rows.length - 1];
-      Core.runners.publish({ automator: { auto: !!(stateStore.get() || {}).run, state: Status.get(), main: Tab.isMain(), line: last ? String(last.m).slice(0, 140) : '', lineAt: last ? last.at || 0 : 0 } });
+      const b = bossNow();
+      Core.runners.publish({ automator: { auto: !!(stateStore.get() || {}).run, state: Status.get(), main: Tab.isMain(), line: last ? String(last.m).slice(0, 140) : '', lineAt: last ? last.at || 0 : 0, boss: b ? b.name : '', pct: b ? b.pct : 0, sess: String(Guard.info().faulted || '') } });
     } catch (_) { /* status is a courtesy: never let it touch the run */ }
   }
   setTimeout(now, 2500);          // a tab that has not changed state yet is still announced (the first publish also starts Core.runners' heartbeat: without it a fresh runner looked closed)
@@ -272,11 +281,13 @@ const Accts = (() => {
   function row(pid, name, self) {
     const e = self ? null : (Core.runners && Core.runners.get ? Core.runners.get(pid) : null);
     const d = (e && e.data && e.data.automator) || null;
-    let auto = d ? !!d.auto : false;
+    let auto = self ? !!Run.wanted() : d ? !!d.auto : false;
     if (!self && !d) { try { auto = !!((Core.store.at(pid, ID + '-state', { def: {} }).get() || {}).run); } catch (_) { /* */ } }
     let line = d && d.line || '';
     if (!self && !line) { try { const rows = Core.store.at(pid, ID + '-log', { def: [] }).get() || []; const l = rows[rows.length - 1]; if (l) line = String(l.m).slice(0, 140); } catch (_) { /* */ } }
-    return { pid, name, self, open: !!e, runner: !!(e && e.realm), state: d ? d.state : '', auto, line };
+    const b = self ? bossNow() : d && d.boss ? { name: d.boss, pct: Number(d.pct) || 0 } : null;
+    let sess = d ? String(d.sess || '') : ''; if (self) { try { sess = String(Guard.info().faulted || ''); } catch (_) { sess = ''; } }
+    return { pid, name, self, open: !!e, runner: !!(e && e.realm), state: self ? Status.get() : d ? d.state : '', auto, line, boss: b ? b.name : '', pct: b ? b.pct : 0, sess };
   }
   function setAuto(pid, on) {
     Core.store.at(pid, ID + '-state', { def: {} }).update((st) => { st.run = !!on; });
@@ -1814,7 +1825,7 @@ const BuildKit = (() => {
  *     preset.<kind>.list    ()                    -> [{ id, name }]            saved presets
  *     preset.<kind>.apply   (id, { silent, target }) -> Promise<{ ok, message }>   equip it, never a confirm() dialog
  *
- * through Core capabilities (guides/CAPABILITIES.md) gets a "<kind> preset" dropdown on every boss, and the chosen preset is applied
+ * through Core capabilities (guides/REFERENCE.md §9) gets a "<kind> preset" dropdown on every boss, and the chosen preset is applied
  * when the engine moves to that boss. Today that is gear, crystal and pet; an addon that later offers preset.title.* shows up here
  * with no change to either side. A kind that is not offered shows nothing; a late-loading addon redraws the panel (caps:changed).
  */
@@ -5579,18 +5590,20 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 .ma-tag{display:inline-block;margin-left:7px;padding:0 7px;height:16px;line-height:15px;border-radius:999px;border:1px solid rgba(98,182,169,.4);background:rgba(98,182,169,.12);color:#8cd4c8;font-size:10.5px;vertical-align:middle;white-space:nowrap}
 .ma-card.off .ma-ico{opacity:.55}.ma-card.off .ma-card-t b{color:#aeb9dc}
 .ma-card-b .ma-set{padding:6px 0}.ma-card-b .ma-fld{margin:2px 0 4px}
-.ma-fold-t small{margin-left:2px}
 .ma-set-t{flex:1;min-width:0}.ma-set-t b{display:block;font:600 12.5px Arial,sans-serif;color:#e8edff}.ma-set-t small{display:block;color:#8b97bd;font-size:11px;line-height:1.3}
 .ma-fld{margin:7px 0}.ma-fld>label,.ma-fld>.ma-lbl{display:flex;align-items:baseline;gap:8px;color:#c4cdeb;font:700 11.5px Arial,sans-serif;margin-bottom:4px}.ma-fld>label small,.ma-lbl small{font-weight:400;color:#6e7a9c;font-size:11px}
 .ma-two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 /* folds */
-.ma-fold{margin-bottom:6px;border:1px solid rgba(255,255,255,.06);border-radius:16px;background:#11192d;overflow:hidden}
-.ma-fold-h{display:flex;align-items:center;gap:8px;padding:7px 11px;cursor:pointer;user-select:none}
+/* Folds follow the approved mockup's .cat / .ch: bold title on the left, the one-line summary right-aligned, the chevron (▾ shut, ▴ open) at the far right. */
+.ma-fold{margin-bottom:5px;border:1px solid rgba(255,255,255,.07);border-radius:10px;background:#11192d;overflow:hidden}
+.ma-fold.ac{border-color:#6ea8ff}
+.ma-fold-h{display:flex;align-items:center;gap:8px;padding:7px 10px;cursor:pointer;user-select:none}
 .ma-fold-h:hover{background:rgba(255,255,255,.025)}
-.ma-fch{color:#6e7a9c;font-size:10px;transition:.15s;width:9px}.ma-fold.open>.ma-fold-h>.ma-fch{transform:rotate(90deg)}
+.ma-fold-h>:not(.ma-fold-t):not(.ma-fch){flex:0 0 auto}
+.ma-fch{flex:0 0 auto;color:#8b97bd;font-size:12px;line-height:1;transition:.15s;width:12px;text-align:center}.ma-fold.open>.ma-fold-h>.ma-fch{transform:rotate(180deg)}
 .ma-fold-t{flex:1;min-width:0;font:800 12.5px Arial,sans-serif;color:#eef3ff;display:flex;align-items:center;gap:7px}
-.ma-fold-t small{font:400 11px Arial,sans-serif;color:#6e7a9c}
-.ma-fold-b{padding:0 8px 8px}
+.ma-fold-t small{flex:1;min-width:0;margin-left:auto;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:400 12px Arial,sans-serif;color:#8b97bd}
+.ma-fold-b{padding:2px 10px 8px}
 .ma-link{background:none;border:none;color:#7fa6ff;font:700 11px Arial,sans-serif;cursor:pointer;padding:2px 5px;border-radius:8px}.ma-link:hover{color:#b5ccff;background:rgba(127,166,255,.1)}
 .ma-pill{display:inline-flex;align-items:center;font:800 9.5px Arial,sans-serif;letter-spacing:.03em;text-transform:uppercase;padding:2px 8px;border-radius:999px;border:1px solid rgba(255,255,255,.12);color:#9caad0;background:rgba(255,255,255,.05);white-space:nowrap}
 .ma-pill.ok{color:#8ee6a8;border-color:rgba(46,204,113,.35);background:rgba(46,204,113,.12)}.ma-pill.warn{color:#ffd978;border-color:rgba(227,179,65,.35);background:rgba(227,179,65,.1)}
@@ -5817,10 +5830,14 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 .ma-log{display:flex;flex-direction:column;gap:4px;max-height:460px;overflow-y:auto;padding-right:2px}
 .ma-log::-webkit-scrollbar{width:6px}.ma-log::-webkit-scrollbar-thumb{background:#2b3859;border-radius:4px}
 .ma-dot.none{background:transparent;border:2px solid #6e7a9c;width:9px;height:9px}
-.ma-acc{position:relative;margin:0 0 7px}
+.ma-acc{position:relative;margin:0 0 0 auto;flex:0 0 auto}
 .ma-acc-trig{display:inline-flex;align-items:center;gap:7px;background:#11192d;border:1px solid #27324f;color:#e4ebff;border-radius:12px;padding:5px 10px;font:700 12px Arial,sans-serif;cursor:pointer}.ma-acc-trig:hover{border-color:#3b4a73}
-.ma-acc-menu{position:absolute;z-index:5;left:0;top:100%;margin-top:4px;min-width:240px;max-width:100%;background:#0d1322;border:1px solid #27324f;border-radius:14px;padding:4px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
-.ma-acc-it{display:flex;align-items:center;gap:8px;width:100%;background:none;border:0;color:#cfd8f7;text-align:left;padding:7px 9px;border-radius:10px;font:12px Arial,sans-serif;cursor:pointer}.ma-acc-it:hover{background:rgba(110,168,255,.1)}.ma-acc-it small{color:#8b97bd;margin-left:auto}
+.ma-acc-menu{position:absolute;z-index:30;right:0;left:auto;top:100%;margin-top:4px;min-width:280px;max-width:90vw;background:#0d1322;border:1px solid #27324f;border-radius:14px;padding:4px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.ma-acc-it{display:flex;align-items:center;gap:8px;width:100%;background:none;border:0;color:#cfd8f7;text-align:left;padding:7px 9px;border-radius:10px;font:12px Arial,sans-serif;cursor:pointer}.ma-acc-it:hover{background:rgba(110,168,255,.1)}.ma-acc-it.self{background:rgba(110,168,255,.1)}.ma-acc-t{flex:1;min-width:0}.ma-acc-t b{display:block;font:700 12px Arial,sans-serif;color:#e4ebff}.ma-acc-t small{display:block;margin:2px 0 0;color:#8b97bd;font-size:10.5px}
+.ma-acc-note{position:absolute;right:0;top:100%;margin-top:4px;width:260px;z-index:20}
+.ma-tag{font:600 10px Arial,sans-serif;font-style:normal;padding:2px 7px;border-radius:99px;background:#1b2542;color:#9db0e8;border:1px solid #27324f;margin-left:6px;vertical-align:1px}.ma-tag.me{color:#7fe0b3;background:#33b57f1f;border-color:#33b57f44}
+.ma-ar{border:1px solid transparent}.ma-ar.self{border-color:#3d57a8;background:rgba(75,109,208,.08)}.ma-ar-bar{width:56px;flex:0 0 auto}.ma-ar-bar .ma-bar{height:5px;margin:0}
+.ma-acc-sum{display:flex;align-items:center;gap:5px;font:400 11px Arial,sans-serif;color:#8b97bd}
 .ma-cr{display:flex;align-items:center;gap:8px;padding:5px 2px}.ma-cr.same{opacity:.5}.ma-cr .t{flex:1;min-width:0}.ma-cr .t b{display:block;font-size:12px;color:#e4ebff}.ma-cr .t small{display:block;color:#8b97bd;font-size:11px}
 .ma-lview{margin:0 0 8px}.ma-lbar{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin:0 0 8px}.ma-lbar .ma-chips{flex:1;min-width:0}.ma-lic{display:flex;gap:4px;flex:0 0 auto}
 .ma-lq{width:100%;height:30px;margin:0 0 8px;font-size:12px}
@@ -5882,8 +5899,8 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   const pill = (txt, kind) => h('span', { class: 'ma-pill' + (kind ? ' ' + kind : '') }, txt);
   const fold = (key, dflt, head, body, o = {}) => {
     const op = o.force || isOpen(key, dflt);
-    return h('div', { class: 'ma-fold' + (op ? ' open' : '') + (o.sub ? ' sub' : '') },
-      h('div', { class: 'ma-fold-h', onclick: () => { ui.open[key] = !op; saveUi(); draw(); } }, h('span', { class: 'ma-fch' }, '▸'), h('span', { class: 'ma-fold-t' }, ...[].concat(head)), ...(o.aside ? [].concat(o.aside) : [])),
+    return h('div', { class: 'ma-fold' + (op ? ' open' : '') + (o.sub ? ' sub' : '') + (o.accent ? ' ac' : '') },
+      h('div', { class: 'ma-fold-h', onclick: () => { ui.open[key] = !op; saveUi(); draw(); } }, h('span', { class: 'ma-fold-t' }, ...[].concat(head)), ...(o.aside ? [].concat(o.aside) : []), h('span', { class: 'ma-fch' }, '▾')),
       op ? h('div', { class: 'ma-fold-b' }, ...[].concat(body())) : null);
   };
   const card = (icon, title, desc, on, setOn, body, head) => h('div', { class: 'ma-card' + (on ? '' : ' off') },
@@ -5981,7 +5998,9 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   }
   function footer() {
     const st = Status.get(), cur = Engine.current(), run = Run.wanted();
-    const wk = Work.get('build') || Work.get('scan'), tk = Tasks.list().find((d) => d.id !== 'monsters' && Tasks.busy(d.id)), sub = Farm.busy() ? '🌾 ' + ((Farm.owners ? Farm.owners() : []).map((id) => Tasks.get(id)).filter(Boolean).map(taskTag).join(' + ') || 'auto-farm') + ' · ' + (Farm.line() || 'running') : tk ? (/^reading/i.test(Tasks.info(tk.id).line || '') ? `🔎 Scanning · ${tShort(tk)}` : `${taskTag(tk)} · ${Tasks.info(tk.id).line || 'working'}`) : wk ? (wk.step ? `${wk.label} · ${wk.step}${wk.total > 1 ? ` (${Math.min(wk.done + 1, wk.total)}/${wk.total})` : ''}${wk.phases > 1 ? ` · part ${wk.phase} of ${wk.phases}` : ''}` : wk.label) : cur ? '🎯 ' + cur.name : (Tab.isMain() ? (cfg.targets.length ? (idleLine() === 'Idle' ? 'Idle · no tasks right now' : idleLine() ? `no tasks right now · ${idleLine()}` : 'no tasks right now') : (idleLine() || 'no bosses selected')) : 'this tab is following');
+    const wk = Work.get('build') || Work.get('scan'), tk = Tasks.list().find((d) => d.id !== 'monsters' && Tasks.busy(d.id)), sub0 = Farm.busy() ? '🌾 ' + ((Farm.owners ? Farm.owners() : []).map((id) => Tasks.get(id)).filter(Boolean).map(taskTag).join(' + ') || 'auto-farm') + ' · ' + (Farm.line() || 'running') : tk ? (/^reading/i.test(Tasks.info(tk.id).line || '') ? `🔎 Scanning · ${tShort(tk)}` : `${taskTag(tk)} · ${Tasks.info(tk.id).line || 'working'}`) : wk ? (wk.step ? `${wk.label} · ${wk.step}${wk.total > 1 ? ` (${Math.min(wk.done + 1, wk.total)}/${wk.total})` : ''}${wk.phases > 1 ? ` · part ${wk.phase} of ${wk.phases}` : ''}` : wk.label) : cur ? '🎯 ' + cur.name : (Tab.isMain() ? (cfg.targets.length ? (idleLine() === 'Idle' ? 'Idle · no tasks right now' : idleLine() ? `no tasks right now · ${idleLine()}` : 'no tasks right now') : (idleLine() || 'no bosses selected')) : 'this tab is following');
+    let who = ''; try { const r = Accts.list(), m = r.find((x) => x.self); if (r.length > 1 && m) who = m.name; } catch (_) { /* */ }
+    const sub = who ? who + ' only · ' + sub0 : sub0;
     return h('div', { class: 'ma-foot' },
       h('div', { class: 'ma-foot-st' }, h('b', {}, h('i', { class: 'ma-dot ' + stateView(st).dot }), stateView(st).txt), h('span', { title: sub }, sub), wk && wk.total > 1 ? h('div', { class: 'ma-bar' }, h('i', { style: { width: Math.max(6, pctOf({ done: wk.done + 0.5, total: wk.total })).toFixed(1) + '%' } })) : null),
       run ? btn('⏹ Stop', 'danger', () => { Run.stop('stopped from the panel'); draw(); }) : btn('▶ Start', 'success', () => { Run.start(); draw(); }));
@@ -6180,15 +6199,30 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   function say(msg) { UIM.note = msg; clearTimeout(UIM.t); if (msg) UIM.t = setTimeout(() => { UIM.note = ''; draw(); }, 7000); }
   function openAcct(pid) { let res = null; try { res = Accts.openRunner(pid); } catch (_) { res = { ok: false, reason: 'error' }; } UIM.menu = false; say(noteFor(res || { ok: false }, pid)); draw(); }
   const accDot = (r) => (r.self ? (Run.wanted() ? 'running' : '') : !r.open ? 'none' : /FIGHT|RUN|DUEL|SCAN|GRAVE|SWITCH|PLAN|FARM/.test(r.state || '') ? 'running' : r.auto ? 'waiting' : '');
+  // one short status line per account (the dropdown and the Accounts card share it)
+  function acctLine(r) {
+    if (!r.self && !r.open) return 'No tab open';
+    if (r.sess === 'signedout') return 'Signed out · resumes by itself';
+    if (r.sess) return 'Paused · ' + r.sess;
+    if (r.boss) return 'Attacking ' + r.boss + ' · ' + r.pct + '%';
+    return (STATE_TXT[r.state] || r.state || (r.auto ? 'Waiting' : 'Stopped'));
+  }
   function acctBar() {
     let rows = []; try { rows = Accts.list(); } catch (_) { return null; }
     if (rows.length < 2) return null;
     const me = rows.find((r) => r.self) || rows[0];
     return h('div', { class: 'ma-acc' },
       h('button', { type: 'button', class: 'ma-acc-trig', title: 'Another account\'s panel opens in its own runner tab', onclick: () => { UIM.menu = !UIM.menu; draw(); } }, h('i', { class: 'ma-dot ' + accDot(me) }), 'as ' + me.name, h('span', {}, UIM.menu ? '▴' : '▾')),
-      UIM.menu ? h('div', { class: 'ma-acc-menu' }, rows.map((r) => h('button', { type: 'button', class: 'ma-acc-it', onclick: () => { if (r.self) { UIM.menu = false; draw(); } else openAcct(r.pid); } },
-        h('i', { class: 'ma-dot ' + accDot(r) }), r.name, h('small', {}, r.self ? 'this tab' : r.open ? (r.runner ? 'runner open' : 'open in a tab') : 'opens a runner')))) : null,
-      UIM.note ? h('div', { class: 'ma-alert info', style: { marginTop: '6px', marginBottom: 0 } }, UIM.note) : null);
+      UIM.menu ? h('div', { class: 'ma-acc-menu' }, rows.map((r) => h('button', { type: 'button', class: 'ma-acc-it' + (r.self ? ' self' : ''), 'data-pid': r.pid, onclick: () => { if (r.self) { UIM.menu = false; draw(); } else openAcct(r.pid); } },
+        h('i', { class: 'ma-dot ' + accDot(r) }), h('span', { class: 'ma-acc-t' }, h('b', {}, r.name), h('small', {}, acctLine(r))), r.self ? h('i', { class: 'ma-tag' }, 'viewing') : null))) : null,
+      UIM.note ? h('div', { class: 'ma-alert info ma-acc-note' }, UIM.note) : null);
+  }
+  // the dropdown lives in Core's title row (next to the close button), not on a row of its own
+  function mountBar(bar) {
+    const card = root.closest('.core-modal-card'), head = card && card.querySelector('.core-modal-head'), host = head || root;
+    host.querySelectorAll(':scope > .ma-acc').forEach((e) => e.remove());
+    if (!bar) return;
+    if (head) head.insertBefore(bar, head.lastElementChild); else root.prepend(bar);
   }
 
   /* Settings: copy / send between accounts. Pull = bring one account's groups into THIS one, push = send this account's groups to others. */
@@ -6225,20 +6259,22 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
       h('div', { class: 'ma-note' }, 'Never copied: sign-in details, player ID, gear / pet / crystal picks and loadouts (they belong to one account\'s items). A runner tab picks the change up by itself.'));
   }
 
-  /* Overview: one row per OTHER account (and this one): dot, name, what it is doing, its last line, Auto switch, open / close its runner tab.
-   * Hidden when there is only this account and no runner. */
+  /* Overview: one row per account (this one included): dot, name, tags, what it is doing (the boss and how far it is), a small bar, the Auto switch.
+   * Clicking another account's row opens its runner tab. Hidden when there is only this account and no runner. */
   function accountsCard() {
     let rows = []; try { rows = Accts.list(); } catch (_) { return null; }
     if (rows.length < 2 && !rows.some((r) => r.runner)) return null;
-    const dot = accDot;
-    const where = (r) => (r.self ? 'this tab' : r.open ? (r.runner ? 'runner tab open' : 'open in a tab') : 'no tab open');
     const on = rows.filter((r) => r.auto).length;
-    return fold('ov:accounts', true, ['👥 Accounts', h('small', {}, `${rows.length} accounts · ${on} on Auto`)], () => rows.map((r) => h('div', { class: 'ma-q', 'data-pid': r.pid },
-      h('span', { class: 'ma-ico' }, h('i', { class: 'ma-dot ' + dot(r) })),
-      h('div', { class: 'ma-q-n', title: r.self ? null : 'Open ' + r.name + '\'s panel in its runner tab', style: r.self ? null : { cursor: 'pointer' }, onclick: r.self ? null : () => openAcct(r.pid) }, h('b', {}, r.name + (r.self ? ' (this tab)' : '')), h('small', {}, [where(r), r.state && !r.self ? (STATE_TXT[r.state] || r.state) : '', r.line].filter(Boolean).join(' · '))),
-      r.self ? null : sw(() => r.auto, (v) => { const res = Accts.setAuto(r.pid, v); say(noteFor(res, r.pid)); draw(); }),
-      r.self ? null : (r.open && r.runner ? btn('Close', '', () => { Accts.closeRunner(r.pid); setTimeout(() => draw(), 400); }) : r.open ? null : btn('Open', '', () => openAcct(r.pid))))),
-      { aside: UIM.note ? h('small', { class: 'ma-note' }, UIM.note) : null });
+    const sum = h('span', { class: 'ma-acc-sum' }, rows.map((r) => h('i', { class: 'ma-dot ' + accDot(r) })), h('span', {}, `${on} of ${rows.length} auto on`));
+    const tags = (r) => [r.self ? h('i', { class: 'ma-tag me' }, 'this tab') : r.open ? h('i', { class: 'ma-tag' }, r.runner ? 'runner' : 'open tab') : null, r.self ? h('i', { class: 'ma-tag' }, 'viewing') : null];
+    return fold('ov:accounts', true, ['👥 Accounts'], () => [
+      ...rows.map((r) => h('div', { class: 'ma-q ma-ar' + (r.self ? ' self' : ''), 'data-pid': r.pid, title: r.self ? null : 'Open ' + r.name + '\'s panel in its runner tab', onclick: r.self ? null : () => openAcct(r.pid) },
+        h('span', { class: 'ma-ico' }, h('i', { class: 'ma-dot ' + accDot(r) })),
+        h('div', { class: 'ma-q-n' }, h('b', {}, r.name, ...tags(r)), h('small', { title: r.line || null }, acctLine(r))),
+        h('span', { class: 'ma-ar-bar' }, h('div', { class: 'ma-bar' + (r.boss && r.pct >= 100 ? ' done' : '') }, h('i', { style: { width: (r.boss ? Math.max(0, Math.min(100, r.pct)) : 0) + '%' } }))),
+        r.self ? sw(() => Run.wanted(), (v) => { if (v) Run.start(); else Run.stop('stopped from the panel'); }, { redraw: false })
+               : sw(() => r.auto, (v) => { const res = Accts.setAuto(r.pid, v); say(noteFor(res, r.pid)); draw(); }))),
+      UIM.note ? h('small', { class: 'ma-note' }, UIM.note) : null], { aside: sum, accent: true });
   }
 
   function tHome() {
@@ -7107,13 +7143,13 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   function draw(auto) {
     if (!root || !shown || !root.isConnected) return;
     let body; try { body = BUILD[tab]() } catch (e) { body = [h('div', { class: 'ma-alert' }, 'panel error: ' + e.message)]; console.warn('[automator] panel', e); }
-    const next = [acctBar(), tabsBar(), h('div', { class: 'ma-body' }, ...[].concat(body).filter(Boolean)), footer()].filter(Boolean);
+    const bar = acctBar(), next = [tabsBar(), h('div', { class: 'ma-body' }, ...[].concat(body).filter(Boolean)), footer()].filter(Boolean);
     const tmp = document.createElement('div'); tmp.append(...next);
-    const sig = tab + '\u0003' + sigOf(tmp);
+    const sig = tab + '\u0003' + sigOf(tmp) + '\u0004' + (bar ? bar.outerHTML : '');
     if (auto === true && sig === lastSig && root.firstChild) return;
     lastSig = sig;
     const sc = scroller(root), top = sc ? sc.scrollTop : 0, pl = root.querySelector('.ma-log'), stick = !pl || pl.scrollTop + pl.clientHeight >= pl.scrollHeight - 30, lt = pl ? pl.scrollTop : 0;
-    root.replaceChildren(...next);
+    root.replaceChildren(...next); mountBar(bar);
     if (sc) sc.scrollTop = top;
     const nl = root.querySelector('.ma-log'); if (nl) nl.scrollTop = stick ? nl.scrollHeight : lt;      // the log keeps its place in the same frame (newest line is at the bottom: follow it unless you scrolled up)
   }
