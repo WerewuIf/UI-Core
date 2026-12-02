@@ -4,7 +4,14 @@
  * `Core` is already in scope (it's also window.Core). Read REFERENCE.md for the full API.
  *
  * To try it without touching GitHub: ⚙️ button → "Add by URL" → paste this file's URL.
- * To ship it: put it in addons/, add one line to addons.json, commit, reload twice.
+ * To ship it: put it in addons/, add one line to addons.json, commit, reload twice:
+ *
+ *   { "id": "my-addon", "name": "My Addon", "version": "1.0.0", "url": "addons/my-addon.js", "button": true, "realm": false }
+ *
+ *   "button": true  because block A below puts a button on the dock (say it for every addon that has one; REFERENCE.md §11).
+ *   "realm": false  keeps the addon out of RUNNER tabs (the extra-account tabs, REFERENCE.md §18). A runner only plays the game
+ *                   and has nobody to look at a panel, so an addon that only adds UI for your own page should not load there
+ *                   (it costs memory in every runner). Leave it out if the addon must work in a runner (see block E).
  */
 
 const ID = 'my-addon';                         // unique; used for the button, storage and enable/disable
@@ -71,7 +78,7 @@ Core.net.watch(/inventory_ajax\.php/, ({ text, json }) => {
 
 
 /* ---- D. Offer a function to other addons, or call theirs (capabilities, Core 3.16.0+) -----
- * Full guide: guides/CAPABILITIES.md.
+ * Full guide: guides/REFERENCE.md, section 9 "Capabilities" (api reference: section 10).
  *
  * OFFER: add `provides` to a Core.module. Other addons call it by NAME and never need to know it is you.
  *   names are lowercase dotted, at least two parts: 'my-addon.note.add'.  Return { ok, message } instead of throwing;
@@ -97,3 +104,16 @@ async function useAnotherAddon() {
   Core.ui.toast(r.ok ? 'Equipped ' + presets[0].name : 'Failed: ' + r.message, r.ok);
 }
 // useAnotherAddon();   // e.g. from a button's onClick
+
+
+/* ---- E. Several accounts at once (runners, api level 7) --------------------------
+ * The user can play extra accounts in extra tabs ("runners"), each signed in separately. If your addon is allowed in a
+ * runner (no "realm": false), it runs once per tab, so:
+ *   - per-player data: keep using Core.store(...) (already one blob per player); nothing to do.
+ *   - a name that is shared by the whole BROWSER (a Web Lock, a BroadcastChannel, a localStorage key that is not per
+ *     player) must go through Core.realm.name(), or two accounts will block each other:
+ *         new BroadcastChannel(Core.realm.name('my-addon-bus'))     // 'my-addon-bus' normally, 'my-addon-bus@<pid>' in a runner
+ *   - Core.realm.active is true in a runner tab. No visible UI is needed there: it must work unattended.
+ *   - never `location.href = ...` to another page in a runner (it would carry the other account's cookie); fetch through
+ *     Core.pages / Core.net / fetch, which a runner routes through its own session.
+ * Full rules: REFERENCE.md section 12 (runner bullets) and section 18. Delete this block if your addon has "realm": false. */
