@@ -95,6 +95,7 @@ What this buys you:
 - **The top bar is a stale copy; `Core.me` knows who is newest.** A page can be hours old, a background tab's timers are throttled, another tab may have drunk a potion. So every source of the numbers is stamped with when it was seen: the bar changing (stamped when noticed), a response or page that was fetched (stamped when the *request started*, so it can't beat a change seen after it was sent), another tab's saved snapshot. The newest wins, and when it beats the bar, Core rewrites the bar (stamina, exp, level; gold and gems are tracked, not rewritten). Attack responses (`damage.php`) update stamina by themselves (it is a plain number, so it can't double-count); exp is *not* taken from them automatically because the page's own script already adds it for its own attacks. An addon that attacks itself calls `Core.me.fromAttack(data)` / `Core.me.addExp(n)`. **Never write `#stamina_span` or the exp bar yourself.** (Mana is not handled by Core: it only exists on the battle page.)
 - **One reader per resource, one writer lane per domain (api level 6, §17).** A page is parsed in exactly one place (`Core.model`) and every addon and tab gets the parsed value and an epoch; every change to the player's loadout is a transaction (`Core.tx`) that takes a cross-tab lock, journals its "before", announces `loadout:begin/end` and verifies before it reports success.
 - **One of everything else:** one toast, one modal stack, one cookie lock, one DOM observer, one storage layer.
+- **One tab = one account, or several tabs = several accounts (api level 7).** A browser holds one game session cookie, so two accounts in two normal tabs sign each other out. A **runner** is a tab that plays *one* account through its own cookie jar (Tampermonkey's `GM_xmlhttpRequest`), while the user's own tab keeps the browser's cookie and works as before. Every browser-wide name Core uses is suffixed `@<pid>` in a runner, so runners do not share locks, buses or the two single-account keys. See §18.
 - The three presets addons keep their original storage keys so players' data carries over: `pcPresets_<pid>`, `gearPresets_<pid>`, `petPresets_<pid>`. **Never change those keys or the preset data shape in a breaking way.**
 - Globals, CSS and storage are prefixed `Core` / `core-` / `core:` (originally "DS"; the owner disliked that name, `ds:` keys are obsolete).
 - The loader runs addons with `Core` in scope (`new Function`, falling back to an inline script if the site's CSP blocks eval).
@@ -117,6 +118,8 @@ What this buys you:
 How an update lands: a saved copy always starts instantly (the page never waits on GitHub, even if GitHub hangs). In the background the loader fetches the newest file; if it differs, it is saved, and a toast says *"… updated — click here to reload"* (or *"Core updated — click here to reload"*). The next load runs it. A manifest `version` that differs from the saved copy still triggers an immediate fetch, but is optional. ⚙️ shows the version that is RUNNING, and `(vX ready)` when a newer one is saved.
 
 **Check for updates (⚙️)** is the single manual control (there is no per-addon refresh and no Clear cache). It re-reads the manifest, fetches Core and every enabled addon that applies to the current page, compares with the saved copies, and says *"Everything is up to date"* or *"Update ready: Core, Pet Presets — click here to reload"*. Addons that don't match the current page (state "skipped") were never downloaded and are left out, so they can't show a false "update ready".
+
+**Loader 4.1 and permissions.** `core.user.js` 4.1.0 asks Tampermonkey for `GM_xmlhttpRequest` and `unsafeWindow` (and `@connect demonicscans.org`); runners need them. Tampermonkey updates the script by itself, but a changed permission list may need the user to accept it or to reinstall the script once. With no grants the loader behaves exactly as 4.0 (one account per browser, no runners); nothing else changes for a user who never opens a runner. When the grants are present Core is injected into the *page* world (an inline `<script>`), because Core reads page globals (`expPotionSettings`, `PET_SIGIL_CSRF`). A runner also runs `runner-boot.js` (it sits next to `core.js`; saved copy in `coreboot:realm`, a few KB, refreshed in the background; the very first runner waits for the network once). A runner never re-checks or rewrites `core.js` / addon copies (`coreboot:code`, 260 KB): the user's own tab does that once, so N runners do not write the same big keys N times.
 
 **Core's bootstrap** (`core.user.js`): looks for `core.js` at the repo root, then in `addons/`. Never saves a `core.js` that doesn't parse. If a saved copy throws on start it is set aside (`coreboot:bad`) and the last copy that survived 4 s (`coreboot:good`) runs instead. Keys: `coreboot:code|good|bad`. The first-ever load is the only time the page waits on GitHub.
 
@@ -531,6 +534,22 @@ Coordination, per potion kind (`stamina`, `hp`, or the item name): callers that 
 `Core.call(name, ...args)` (async; rejects with `err.code === 'NO_CAP'` when nobody offers it) · `Core.cap(name)` (the function or `null`, for sync reads) · `Core.has(name)` · `Core.caps(prefix?)` → `[{ cap, by, doc, args, returns }]` · `Core.when(name, { timeout })` → `Promise<boolean>` · event `caps:changed` `{ by, added }`.
 Names are lowercase dotted (≥ 2 parts); the first provider of a name wins. Today: `preset.{gear,crystal,pet}.{list,apply}` and `automator.{status,start,stop,scan}`. Rules, the preset contract and examples: §9, "Capabilities".
 
+### `Core.realm`, `Core.runners`, `Core.store.at` (api level 7)
+
+| Call | |
+|---|---|
+| `Core.realm.active` / `.pid` | `true` in a runner tab (opened with `?core_profile=<pid>`) and the account it plays |
+| `Core.realm.name(x)` | `x` + `@<pid>` in a runner, `x` unchanged elsewhere. Use it for any *browser-wide* name you create yourself (Web Lock, `BroadcastChannel`, a `localStorage` key that is not per player). Core's own names and `navigator.locks.request` are already covered |
+| `Core.realm.url(pid, path)` | the address that opens `pid`'s runner: `/robots.txt?core_profile=<pid>&core_path=<path>` |
+| `Core.realm.bridge()` | `true` when the loader gave this page the Tampermonkey request bridge |
+| `Core.realm.probe()` | asks the bridge for the login page and returns `{ bridge, status, setCookieVisible, headers }`; `setCookieVisible: false` = this Tampermonkey build hides `Set-Cookie`, runners cannot sign in |
+| `Core.runners.publish({…})` | merge fields into this tab's status and send it (status only: never pages or settings) |
+| `Core.runners.list()` / `.get(pid)` | tabs heard from in the last 30 s; `get` prefers that account's runner over a normal tab |
+| `Core.runners.open(pid, { path, force })` | open or focus that account's runner; refuses with reason `live-in-your-tab` when that account is the one signed in in the user's own tab (unless `force`) |
+| `Core.runners.close(pid)` | ask that runner to close itself (a tab can only close what it opened) |
+| `Core.store.at(pid, ns, { def })` | another account's store: the same blob `Core.store(ns)` keeps for that player (`core:<pid>:<ns>`), with `get()`, `set(v)`, `watch(cb)`. A runner (or any tab of that account) takes a `set` up through the browser's `storage` event |
+| event `runners:change` | `list` changed |
+
 ### `Core.model` and `Core.tx` (api level 6)
 
 Full design, events and failure matrix: §17. Feature-detect with `Core.apiLevel >= 6` (or `Core.model`) and fall back to the `Core.net` path on an older Core.
@@ -586,6 +605,7 @@ Events (all shared across tabs): `model:changed`, `loadout:begin`, `loadout:step
 | `order` | no | only for an addon with `"button": true` that has not been seen yet: the same number it passes as `order` to `Core.float.add`, so its first position in ⚙️ is already the right one. Otherwise it is placed last among the button addons until its button has been seen once |
 | `early` | no | `true` = run at document-start |
 | `sha256` | no | refuse to run if the file's hash differs |
+| `realm` | no | `false` = never runs in a runner tab. Set on addons that restructure the page or are single-account by nature (today: `ui-cleanup`, `battle-restructure`, `visuals-addition`, `account-switcher`). A runner then holds less: ~6 MB / ~630 DOM nodes / ~90 listeners instead of ~9 MB / ~1385 / ~150 per tab (measured against the fake game, §18). Omit = runs everywhere, as before |
 
 JSON needs doubled backslashes (`\\.`). Entries run in the order listed. "Add by URL" in ⚙️ with an existing `id` overrides that manifest entry in this browser only.
 
@@ -612,6 +632,11 @@ JSON needs doubled backslashes (`\\.`). Entries run in the order listed. "Add by
 - [ ] **Never put secrets in an addon.** It's a public file.
 - [ ] **Go easy on the server.** Use the cache (`ttl`) and don't poll faster than you need.
 
+- [ ] **Your addon may run in several tabs at once, one per account.** Never name a Web Lock, channel or global `localStorage` key without `Core.realm.name(...)`; keep per-player data in `Core.store` (already per player). Do not read the user's own tab's state and assume it is "the" state.
+- [ ] **A runner is not the page the user looks at.** If your addon only changes layout, set `"realm": false` in the manifest. If it drives the game (attacks, potions, scans), it must work with no visible UI.
+- [ ] **No native navigation in a runner.** `location.href = '/battle.php'` carries the *other* account's cookie. Use `Core.realm.url(pid, path)` (or let the runner's link guard keep it inside); for a request use `Core.net` / `fetch`, which a runner routes through its own jar.
+- [ ] **Do not write big shared keys from a runner** (`coreboot:code`, addon copies): they are shared by every tab and the 5 MB quota.
+
 Learned the hard way:
 
 1. **Player id.** Most pages have `.side-drawer a[href*="player.php?pid="]`; the event map has no sidebar. `Core.player.id()` tries sidebar → `window.expPotionSettings.userId` → `#ecConfig` JSON `userId` → last seen id (`core:lastPid`) → `'default'`. A hand-rolled lookup made presets look empty (saved to `_default`).
@@ -631,6 +656,8 @@ Learned the hard way:
 **Top bar** (`stats.php` and the other pages with site chrome; this is what `Core.me` parses): `.gtb-inner` > `.gtb-left` with `.gtb-stat` blocks (`.gtb-icon`, `.gtb-label`, `.gtb-value`). Stamina: `#stamina_span` holds the current value and the same `.gtb-value` text continues " / 6,890" (max); `#stamina_timer` shows "⏳ 21:08" (mm:ss to the next regen) and its `title` is "Next +383 at the top of the hour" (the regen amount). The hour is the SERVER's local hour. Gold: the `.gtb-stat` labelled "Gold", value abbreviated like `3746394.603K` (K/M/B/T). `#server_time` has `data-epoch` (seconds, the moment the server rendered the page; the text then ticks by script) and `data-tzoff` (seconds east of UTC, e.g. 19800 = +5:30). Right side: `.gtb-level` "LV 5671", `.gtb-exp-top` second span "175,046,828 / 201,072,500", `.gtb-exp-fill` `style="width: 87%"`. There is also a Gems stat and a Buffs button (not read). The pid is not in the bar; it comes from the side drawer link (`Core.player.id()`).
 
 **Keep-alive facts (from the owner's Ascension Assistant v3.7.0 and Cube Suite v2.7.8):** both hold a never-resolving `navigator.locks.request(name, {signal}, () => new Promise(()=>{}))`, run a 20 Hz oscillator at gain 0.001 and a loopback WebRTC data channel; the Assistant picks the one working tab with a Web Lock (`ifAvailable` to try, `steal` to take over, a queued request that is granted when the holder dies). These make a hidden tab far less likely to be frozen or discarded, but browsers give no guarantee, and the tests only use mocks; real behaviour has to be watched in Chrome. Audio only runs after the browser allows it (a click in the tab is enough).
+
+**Login flow (runners): NOT confirmed on the real site.** The runner signs in the way the Account Switcher does: read the login form on a signed-out page (`#login-container`), fill it, post it, then fetch `/stats.php` through the jar. The earlier model that the form carries a CSRF token comes from the test fake, not from a real capture. `Core.realm.probe()` shows whether `Set-Cookie` is visible to the bridge, but which login flow the real site accepts (form with a token, or a blind `POST /signin.php`) has to be checked once in a real browser.
 
 **CSRF facts:** `pets.php` declares `const PET_SIGIL_CSRF = "…"` (readable by bare name from page scope; a page fetch + regex refreshes it); sigil replies carry `csrf_token`; pet link replies carry `csrf`; an expired sigil token replies `{status:'error', code:'csrf_expired', message:'Security token expired…'}`. Many pages set `window.expPotionSettings = {userId, csrf, items}`.
 
@@ -975,3 +1002,28 @@ Instead of \"first alive and uncapped in your order\", the next boss is chosen s
 - *Cost:* one `build.best` per candidate boss (90 s limit each), remembered for 15 minutes and cleared when you change a loadout or either switch. A failed search makes that boss count as a full switch. Any error in the planner falls back to your order and is logged (\"build planner: ...\").
 - *Logs:* \"🧭 planning the order for N bosses…\" and \"🧭 build order: A → B → C (n changes)\".
 - *Limits:* the plan assumes the engine will equip its best build; it skips the swap when the gain is under 2%, so the real number of changes can be lower. The order is recomputed only when the current boss ends, so a boss that spawns mid-fight waits. Nothing here has run against the live game.
+
+---
+
+## 18. Several accounts at once: runners (api level 7)
+
+Design and status: `GOALS.md`. This is what an addon author needs to know.
+
+**Model.** The user's own tab is unchanged. For every extra account the user opens a **runner** (Automator → Overview → Accounts → *Open runner*, or the Account Switcher card). A runner is a normal browser tab at `/robots.txt?core_profile=<pid>&core_path=/stats.php`. `core.user.js` sees `core_profile`, loads `runner-boot.js` first, and `runner-boot.js`:
+
+1. keeps a cookie **jar** for that account (`localStorage` key `core:jar@<pid>`; a reopened or reloaded runner finds its session and does not sign in again; `sessionStorage` is the fallback when `localStorage` is blocked);
+2. replaces `fetch`, `XMLHttpRequest` and `document.cookie` with versions that read and write that jar and send every same-origin request through the loader's bridge with `anonymous: true` (the browser's own cookie is never sent);
+3. fetches `core_path` through the jar, signs in first when the site shows the login form (credentials come from the Account Switcher's saved list, read-only, matched by pid), writes the page into the tab and `history.replaceState`s to the real path; Core starts after the write (`document.open()` erases `window` event listeners, so nothing may listen before it);
+4. keeps same-origin links, forms, `location` changes and passive loads (images, scripts, stylesheets, CSS `url()`, iframes, media, ping, `sendBeacon`, form `submit()`) inside the jar. What cannot go through it (a `WebSocket`, an `EventSource`, a module import) is refused and listed in `__coreRealm.blocked`.
+
+**Names.** `core.js` appends `@<pid>` to: every Web Lock (one patch on `navigator.locks.request`, so addons' raw use is covered too), `core-bus`, `core-model`, `core:lastPid`, `core:auth`. Without `core_profile` every name is unchanged (suite `realm-names` checks both ways). `Core.player.id()` returns the runner's pid.
+
+**Talking across accounts.** One channel, `core-runners`, carries status only (`Core.runners.publish`). Settings and logs go through `Core.store.at(pid, ns)`. The Automator publishes `{ automator: { auto, state, main, line, lineAt } }` and the Overview card, the account dropdown, Copy / Send (with Undo) and the master log on Activity read it.
+
+**Not re-scoped on purpose.** The Automator's own panel closes over module state (`cfg`: 255 references, `saveCfg`: 23 call sites). Another account's *full* panel opens in **its** runner tab; only status, copy / send and the log are cross-account.
+
+**Rules for a new addon:** §12 (four bullets on runners) and the `realm` manifest field (§11).
+
+**Verified / not verified.** Against the fake game in headless Chromium (no Tampermonkey): suites `realm-boot`, `realm-names`, `realm-alt-behaviour`, `realm-addons`, `realm-leaks`, `realm-collision`, `store-at`, `automator-runners`, plus the existing addon suites. **Not verified in a real browser:** that the installed Tampermonkey returns `Set-Cookie` to `GM_xmlhttpRequest` (versions before ~5.2.6197 / 5.3.x mangled multi-cookie replies; the parser accepts both shapes), Core in the page world after the grants, the site's CSP, the game's own scripts running inside a written page, and the real login flow (§13). Run `Core.realm.probe()` in a runner first.
+
+**Reloading a runner, and what a runner costs.** A reload started by a script (`location.reload()`, which the game uses after some actions) is caught through the Navigation API and turned into a reload of the harmless stub (`/robots.txt`), so the browser never requests the game page with the user's cookie. A real F5, the reload button, a duplicated tab and the back button are not reported to the page: the browser requests the address itself once (the page is not parsed natively, the runner then writes the right page through the jar, on the same page it was on). A runner keeps no addon source text in memory after its addons started (`Core.storage.code.release()`, 20 s after start, core.js 3.23.1; the shared copies in IndexedDB are not touched): about 10.6 → 6.5 MB per runner against the fake game. Addon cost in a runner follows its source size (about 4.4 bytes per character), so a new addon that only adds UI for the user's own page should say `"realm": false`.
