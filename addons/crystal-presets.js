@@ -1821,7 +1821,7 @@
   });
 
   // ---- Public API for other addons ---------------------------------------------------------------------------------------
-  // Offered through Core capabilities (see guides/CAPABILITIES.md). The SAME contract for every preset addon (gear, crystal, pet):
+  // Offered through Core capabilities (see guides/REFERENCE.md §9, "Capabilities"). The SAME contract for every preset addon (gear, crystal, pet):
   //   Core.call('preset.crystal.list')                          -> [{ id, name }]   (cheap and synchronous: Core.cap('preset.crystal.list')())
   //   Core.call('preset.crystal.apply', id, { silent, target }) -> Promise<{ ok, message }>   re-equips the crystals; never asks for confirmation
   //   apply never throws: a problem comes back as { ok: false, message }.
