@@ -1283,7 +1283,7 @@ const __gpOn = (id) => { try { return !(Core.settings && Core.settings.module) |
   });
 
   // ---- Public API for other addons ---------------------------------------------------------------------------------------
-  // Offered through Core capabilities (see guides/CAPABILITIES.md). The SAME contract for every preset addon (gear, crystal, pet):
+  // Offered through Core capabilities (see guides/REFERENCE.md §9, "Capabilities"). The SAME contract for every preset addon (gear, crystal, pet):
   //   Core.call('preset.gear.list')                          -> [{ id, name }]   (cheap and synchronous: Core.cap('preset.gear.list')())
   //   Core.call('preset.gear.apply', id, { silent, target }) -> Promise<{ ok, message }>   equips it; never asks for confirmation. target = which set: 'attack' (default, PvE), 'pvp_attack' or 'defense'
   //   apply never throws: a problem comes back as { ok: false, message }.
