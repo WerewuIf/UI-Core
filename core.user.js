@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Core (addon loader)
 // @namespace    https://example.local/
-// @version      4.1.0
+// @version      4.1.1
 // @description  Tiny bootstrap: loads Core from GitHub and keeps it up to date by itself, like the addons.
 // @match        https://demonicscans.org/*
 // @run-at       document-start
@@ -41,6 +41,13 @@
 
   // Everything below up to "end of page side" runs in the PAGE (see the note above), or right here when there is no bridge.
   function pageSide(root, bridgeToken) {
+  // ONE loader per page, whichever JavaScript world it runs in. window globals are NOT shared between Tampermonkey's sandbox and the page (Chrome:
+  // unsafeWindow cannot see what the injected script set), but the DOM is: a marker on <html> is how a second copy sees the first. Without it the
+  // sandbox ran a second Core next to the page's own (two docks, every addon twice).
+  try {
+    const de = root.document && root.document.documentElement;
+    if (de) { if (de.hasAttribute('data-core-loader')) return; de.setAttribute('data-core-loader', bridgeToken || 'direct'); }
+  } catch (_) { /* no marker: the window.Core check in core.js still stops a second copy in the same world */ }
   if (root.__coreBoot) return;
 
   // The page's end of the Tampermonkey bridge: window.__coreGM(details) -> Promise<{ status, statusText, headers, body: ArrayBuffer, finalUrl }>
@@ -184,7 +191,7 @@
     }, 4000);
   }
 
-  root.__coreBoot = { version: '4.1.0', url: CORE_URL, check, pending, readyVersion };
+  root.__coreBoot = { version: '4.1.1', url: CORE_URL, check, pending, readyVersion };
 
   function startCore() {
   const saved = ls.get(K);
@@ -251,7 +258,9 @@
     s.textContent = '(' + pageSide.toString() + ')(window, ' + JSON.stringify(token) + ');';
     (document.head || document.documentElement).appendChild(s);
     s.remove();
-    if (!page.__coreBoot) { console.warn('[Core boot] the page did not run the injected loader (inline scripts blocked?); running without the request bridge'); pageSide(page, null); }
+    // Did the injected copy run? Ask the DOM (it left its token on <html>): `page.__coreBoot` is invisible from an isolated sandbox even when it ran.
+    const ran = !!page.__coreBoot || (document.documentElement && document.documentElement.getAttribute('data-core-loader') === token);
+    if (!ran) { console.warn('[Core boot] the page did not run the injected loader (inline scripts blocked?); running without the request bridge'); pageSide(page, null); }
   };
   if (document.documentElement) inject();
   else { const mo = new MutationObserver(() => { if (document.documentElement) { mo.disconnect(); inject(); } }); mo.observe(document, { childList: true }); }
