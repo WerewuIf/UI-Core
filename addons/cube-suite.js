@@ -77,7 +77,7 @@
  * v3.5.4: new capability cube.master.set(bool) so the Automator can switch Cube Suite's automation on / off (status().master already reported it, nothing could set it).
  * NOTE: addons.json must NOT give cube-suite a "match": this is a service that runs on any page. With a match Core skips it everywhere else and no cube.* capability exists there. */
 Core.module({
-  id: 'cube-suite', name: 'Cube Suite', icon: '🧊', version: '3.9.1',
+  id: 'cube-suite', name: 'Cube Suite', icon: '🧊', version: '3.9.2',
   provides: (api) => api && api.status ? {
     'cube.status':         { fn: api.status,    doc: 'what Cube Suite is doing (shared across tabs)', returns: '{ ok, mode, master, background, follow, running, instanceId, cleared, fastTargets }' },
     'cube.mode.set':       { fn: api.setMode,   doc: "switch Fast Run / Normal", args: "'fast' | 'normal'" },
@@ -358,7 +358,8 @@ Core.module({
   const PVE_ATTACK_DMG_KEY_PREFIX = 'autocube_pve_attackdmg_';
   const PVP_ACTIVE_MATCHES_KEY = 'autocube_pvp_active_matches_v1';
   const LOG_SESSION_KEY = 'ds_suite_log_session_v1';
-  const LOG_SHARED_KEY  = 'ds_suite_log_shared_v1';   // the last lines of EVERY tab, newest last: read by cube.log.get() in any tab (the session copy above is per tab)
+  const LOG_SHARED_KEY  = 'ds_suite_log_shared_v1' + (Core.realm && Core.realm.active ? '@' + Core.realm.pid : '');   // a runner tab keeps ITS account's log under its own key (the Automator's master log reads 'ds_suite_log_shared_v1@<pid>'); the user's own tab keeps the plain key
+  const LOG_SHARED_MAX  = 2000;   // the last lines of EVERY tab, newest last: read by cube.log.get() in any tab (the session copy above is per tab)
 
   let uiBox             = null;
   let currentInstanceId = null;
@@ -742,7 +743,7 @@ Core.module({
   function dsFlushSharedLog() {            // append (never overwrite): the engine tab and a commanding tab both log
     if (!logPending.length) return;
     let ring = []; try { ring = JSON.parse(localStorage.getItem(LOG_SHARED_KEY)) || []; } catch { /* none yet */ }
-    ring = (Array.isArray(ring) ? ring : []).concat(logPending).slice(-200); logPending = [];
+    ring = (Array.isArray(ring) ? ring : []).concat(logPending).slice(-LOG_SHARED_MAX); logPending = [];
     dsSafeSetItem(LOG_SHARED_KEY, JSON.stringify(ring));
     try { Core.emit('cube:log', { n: ring.length }, { shared: true }); } catch { /* nobody listens */ }   // a ping: whoever shows the log reads it again
   }
@@ -5815,7 +5816,7 @@ Core.module({
       o = o || {}; let ring = []; try { ring = JSON.parse(localStorage.getItem(LOG_SHARED_KEY)) || []; } catch { /* none yet */ }
       let lines = (Array.isArray(ring) ? ring : []).concat(logPending);
       if (Number(o.since) > 0) lines = lines.filter((l) => (l.at || 0) > Number(o.since));
-      return { ok: true, lines: lines.slice(-Math.min(200, Math.max(1, Number(o.limit) || 200))) };
+      return { ok: true, lines: lines.slice(-Math.min(LOG_SHARED_MAX, Math.max(1, Number(o.limit) || LOG_SHARED_MAX))) };
     },
     pveGet(o) {                                                                         // the ACTIVE profile (or { profile: 'normal' | 'fast' }) and the mobs of every node: nothing here needs a Cube
       const key = o && (o.profile === 'fast' || o.profile === 'normal') ? o.profile : pveActiveProfileKey();
