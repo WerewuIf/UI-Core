@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.15.24',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.17.1',
   // Offered to other addons through Core capabilities (guides/CAPABILITIES.md):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.15.24';
+const ID = 'automator', VERSION = '1.17.1';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -222,6 +222,7 @@ const Log = (() => {
     cap(true, HITS); cap(false, KEEP);
     dirty = true; if (!timer) timer = setTimeout(flush, 8000);
     UI.dirty('log');
+    if (!HIT[k]) { try { Pub.soon(); } catch (_) { /* not defined yet */ } }
   }
   const clear = () => { rows = []; dirty = true; flush(); UI.dirty('log'); };
   const all = () => rows;
@@ -230,6 +231,132 @@ const Log = (() => {
   return { add, clear, all, flush };
 })();
 const log = (m, k, g) => Log.add(m, k, g);   // g = a group name: lines of one group that follow each other within 45 s become ONE row
+
+/* ---- status for the user's OTHER tabs (Core.runners carries status only: is this account's tab open, is Auto on, what state, the last line).
+ * The Overview card of another account reads this; its settings and log are read straight from this account's stores through Core.store.at. ---- */
+const Pub = (() => {
+  let t = 0;
+  function now() {
+    t = 0;
+    try {
+      if (!Core.runners || !Core.runners.publish) return;
+      const rows = Log.all(), last = rows[rows.length - 1];
+      Core.runners.publish({ automator: { auto: !!(stateStore.get() || {}).run, state: Status.get(), main: Tab.isMain(), line: last ? String(last.m).slice(0, 140) : '', lineAt: last ? last.at || 0 : 0 } });
+    } catch (_) { /* status is a courtesy: never let it touch the run */ }
+  }
+  setTimeout(now, 2500);          // a tab that has not changed state yet is still announced (the first publish also starts Core.runners' heartbeat: without it a fresh runner looked closed)
+  return { soon() { if (!t) t = setTimeout(now, 1500); }, now };
+})();
+
+/* ---- the user's OTHER accounts, for the Overview card. The list is Account Switcher's saved accounts (read only: name + player id, never the
+ * login); what each one is doing comes from Core.runners (status) and its own stores through Core.store.at. Auto for another account flips ITS
+ * run flag (its runner tab watches that store and starts or stops by itself); nothing here ever drives another account's requests. ---- */
+const Accts = (() => {
+  const saved = Core.store('accounts-ro', { key: 'core:accountSwitcher', def: { accounts: [] } });
+  const mine = () => { const p = Core.player.id(); return p && p !== 'default' ? String(p) : ''; };
+  function list() {
+    let a = []; try { a = (saved.get() || {}).accounts || []; } catch (_) { /* */ }
+    const runners = (Core.runners && Core.runners.list && Core.runners.list()) || [];
+    const me = mine(), seen = new Set(), out = [];
+    for (const x of a) {
+      if (!x || !x.pid) continue;
+      const pid = String(x.pid); if (seen.has(pid)) continue; seen.add(pid);
+      out.push(row(pid, x.alias || x.username || ('#' + pid), pid === me));
+    }
+    for (const r of runners) {                                                   // a runner of an account that is not saved (yet) still shows
+      const pid = String(r.pid || ''); if (!pid || seen.has(pid)) continue; seen.add(pid);
+      out.push(row(pid, '#' + pid, pid === me));
+    }
+    return out;
+  }
+  function row(pid, name, self) {
+    const e = self ? null : (Core.runners && Core.runners.get ? Core.runners.get(pid) : null);
+    const d = (e && e.data && e.data.automator) || null;
+    let auto = d ? !!d.auto : false;
+    if (!self && !d) { try { auto = !!((Core.store.at(pid, ID + '-state', { def: {} }).get() || {}).run); } catch (_) { /* */ } }
+    let line = d && d.line || '';
+    if (!self && !line) { try { const rows = Core.store.at(pid, ID + '-log', { def: [] }).get() || []; const l = rows[rows.length - 1]; if (l) line = String(l.m).slice(0, 140); } catch (_) { /* */ } }
+    return { pid, name, self, open: !!e, runner: !!(e && e.realm), state: d ? d.state : '', auto, line };
+  }
+  function setAuto(pid, on) {
+    Core.store.at(pid, ID + '-state', { def: {} }).update((st) => { st.run = !!on; });
+    if (on && Core.runners && Core.runners.open && !(Core.runners.get && Core.runners.get(pid))) { try { return Core.runners.open(pid, { path: '/stats.php' }); } catch (_) { return { ok: false, reason: 'error' }; } }
+    return { ok: true };
+  }
+  const nameOf = (pid) => { const r = list().find((x) => x.pid === String(pid)); return r ? r.name : '#' + pid; };
+  // the account the user's own (non-runner) tab is signed in as: from here when this IS that tab, else from the first normal tab that announced itself
+  const nativePid = () => { if (!(Core.realm && Core.realm.active)) return mine(); const e = ((Core.runners && Core.runners.list && Core.runners.list()) || []).find((r) => !r.realm); return e ? String(e.pid) : ''; };
+  const openRunner = (pid) => (Core.runners && Core.runners.open ? Core.runners.open(pid, { path: '/stats.php' }) : null);
+  const closeRunner = (pid) => { if (Core.runners && Core.runners.close) Core.runners.close(pid); };
+  return { list, setAuto, openRunner, closeRunner, mine, nameOf, nativePid };
+})();
+
+/* ---- Copy / send settings between accounts. A group is a slice of the config; copying moves ONE slice at a time and remembers what the
+ * receiving account had, so Undo puts it back. Never copied: sign-in details, player id, gear / pet / crystal preset picks and loadouts (they are ids
+ * of ONE account's items), nothing from the log. The receiver is written through Core.store.at: a runner tab (or any open tab of that account)
+ * takes the change up by itself through the browser's `storage` event. ---- */
+const Copy = (() => {
+  const J = (x) => (x === undefined ? undefined : JSON.parse(JSON.stringify(x)));
+  const put1 = (o, k, v) => { if (v === undefined) delete o[k]; else o[k] = J(v); };
+  const same = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
+  const bossCaps = (c) => { const out = {}; for (const [n, o] of Object.entries(c.bosses || {})) { if (!o) continue; const v = { cap: o.cap, targeting: o.targeting, schedule: o.schedule }; if (v.cap !== undefined || v.targeting !== undefined || v.schedule !== undefined) out[n] = v; } return out; };
+  const onList = (c) => ['guild', 'bp', 'merchant', 'graveyard', 'extract'].filter((k) => c.tasks[k] && c.tasks[k].enabled);
+  const GROUPS = [
+    { k: 'targets', label: '🎯 Bosses to farm', tab: 'Bosses', get: (c) => c.targets, put: (c, v) => { c.targets = J(v) || []; },
+      sum: (c) => (c.targets.length ? c.targets.length + (c.targets.length === 1 ? ' boss' : ' bosses') : 'none') },
+    { k: 'caps', label: '💥 Damage caps', tab: 'Bosses', get: (c) => ({ def: c.defaultBossCap, bosses: bossCaps(c) }),
+      put: (c, v) => { c.defaultBossCap = v.def; const want = v.bosses || {};
+        for (const o of Object.values(c.bosses || {})) if (o) { delete o.cap; delete o.targeting; delete o.schedule; }
+        for (const [n, o] of Object.entries(want)) { const b = c.bosses[n] = c.bosses[n] || {}; put1(b, 'cap', o.cap); put1(b, 'targeting', o.targeting); put1(b, 'schedule', o.schedule); } },
+      sum: (c) => { const n = Object.keys(bossCaps(c)).length; return 'Default ' + fmtNum(c.defaultBossCap) + (n ? ' · ' + n + ' own' : ''); } },
+    { k: 'build', label: '🎒 Auto best build', tab: 'Bosses', get: (c) => !!c.autoBuild.enabled, put: (c, v) => { c.autoBuild.enabled = !!v; }, sum: (c) => (c.autoBuild.enabled ? 'on' : 'off') },
+    { k: 'pot', label: '⚡ Potions & loot', tab: 'Settings',
+      get: (c) => ({ mana: c.mana, stam: { enabled: c.stam.enabled, item: c.stam.item, save: c.stam.save }, hp: c.hp, autoLoot: { enabled: c.autoLoot.enabled, claimGapMs: c.autoLoot.claimGapMs } }),
+      put: (c, v) => { c.mana = Object.assign({}, c.mana, J(v.mana)); c.stam = Object.assign({}, c.stam, J(v.stam)); c.hp = Object.assign({}, c.hp, J(v.hp)); c.autoLoot = Object.assign({}, c.autoLoot, J(v.autoLoot)); },
+      sum: (c) => (c.stam.enabled ? c.stam.item.split(' ')[0] + ' stamina' : 'stamina off') + ' · mana ' + (c.mana.enabled ? c.mana.type + ' ≤ ' + c.mana.threshold : 'off') + ' · loot ' + (c.autoLoot.enabled ? 'on' : 'off') },
+    { k: 'fight', label: '✨ Fighting', tab: 'Settings',
+      get: (c) => ({ useClassSkill: c.useClassSkill, classOverride: c.classOverride, autoDuel: c.autoDuel, autoFarmControl: c.autoFarmControl, sideMob: c.sideMob }),
+      put: (c, v) => { for (const k of ['useClassSkill', 'classOverride', 'autoDuel', 'autoFarmControl']) put1(c, k, v[k]); c.sideMob = Object.assign({}, c.sideMob, J(v.sideMob)); },
+      sum: (c) => (c.useClassSkill ? 'class skill' : 'no class skill') + ' · duels ' + (c.autoDuel ? 'on' : 'off') + ' · pierce ' + (c.sideMob.enabled ? 'on' : 'off') },
+    { k: 'tasks', label: '✅ Task switches', tab: 'Tasks',
+      get: (c) => { const o = {}; for (const [k, v] of Object.entries(c.tasks)) if (k !== 'cube') o[k] = v; return o; },
+      put: (c, v) => { for (const [k, x] of Object.entries(v || {})) c.tasks[k] = Object.assign({}, c.tasks[k], J(x)); },
+      sum: (c) => (onList(c).length ? onList(c).join(', ') + ' on' : 'all off') },
+    { k: 'cube', label: '🧊 Cube', tab: 'Settings', get: (c) => ({ task: c.tasks.cube, fast: c.cubeFast }),
+      put: (c, v) => { c.tasks.cube = Object.assign({}, c.tasks.cube, J(v.task)); c.cubeFast = Object.assign({}, c.cubeFast, J(v.fast)); },
+      sum: (c) => (c.tasks.cube.enabled ? 'driven by Automator' : 'hands off') + ' · fast run ' + (c.cubeFast.enabled ? c.cubeFast.day + ' ' + c.cubeFast.time : 'off') },
+    { k: 'timing', label: '⏱ Timing', tab: 'Settings',
+      get: (c) => ({ fightScanMs: c.fightScanMs, attackDelayMs: c.attackDelayMs, dungeonAttackDelayMs: c.dungeonAttackDelayMs, minActionGapMs: c.minActionGapMs, skillToAttackGapMs: c.skillToAttackGapMs, spawnLeadMs: c.spawnLeadMs }),
+      put: (c, v) => { for (const k of Object.keys(v)) put1(c, k, v[k]); },
+      sum: (c) => 'scan ' + +(c.fightScanMs / 60000).toFixed(1) + ' min · waves ' + c.attackDelayMs + ' ms' },
+  ];
+  const BY = Object.fromEntries(GROUPS.map((g) => [g.k, g]));
+  const undoStore = Core.store(ID + '-undo', { def: null });
+  const read = (pid) => (pid === Accts.mine() ? cfg : mergeCfg(Core.store.at(pid, ID, { def: DEFAULT_CFG }).get()));
+  function write(pid, c) { if (pid === Accts.mine()) { saveCfg(); UI.dirty(); } else Core.store.at(pid, ID, { def: DEFAULT_CFG }).set(c); }
+  // for each group: how many of the receivers differ from the sender
+  function diff(srcPid, dstPids) {
+    const src = read(srcPid), dst = dstPids.filter((p) => p !== srcPid).map((p) => ({ pid: p, c: read(p) }));
+    return GROUPS.map((g) => ({ k: g.k, label: g.label, tab: g.tab, n: dst.filter((d) => !same(g.get(d.c), g.get(src))).length, of: dst.length, src: g.sum(src), dst: dst.length === 1 ? g.sum(dst[0].c) : '' }));
+  }
+  function apply(srcPid, dstPids, keys) {
+    const src = read(srcPid), items = [], hit = new Set(); let n = 0;
+    for (const pid of dstPids) {
+      if (pid === srcPid) continue;
+      const dst = read(pid), before = {};
+      for (const k of keys) { const g = BY[k]; if (!g || same(g.get(dst), g.get(src))) continue; before[k] = J(g.get(dst)); g.put(dst, J(g.get(src))); n++; hit.add(k); }
+      if (Object.keys(before).length) { write(pid, dst); items.push({ pid, before }); }
+    }
+    if (n) undoStore.set({ at: Date.now(), src: srcPid, items, n });
+    return { n, groups: hit.size, accounts: items.length };
+  }
+  function undo() {
+    const r = undoStore.get(); if (!r || !Array.isArray(r.items)) return 0; let n = 0;
+    for (const it of r.items) { const dst = read(it.pid); for (const [k, v] of Object.entries(it.before)) { if (BY[k]) { BY[k].put(dst, J(v)); n++; } } write(it.pid, dst); }
+    undoStore.set(null); return n;
+  }
+  return { groups: GROUPS, diff, apply, undo, last: () => { const r = undoStore.get(); return r && Array.isArray(r.items) && r.items.length ? r : null; } };
+})();
 
 /* ---- diagnostics: every skipped tick says why ------------------------------------------------------------------- */
 const Diag = (() => {
@@ -478,6 +605,7 @@ const Status = (() => {
     if (s === local) return; local = s; UI.dirty('status');
     if (Tab.isMain()) stateStore.update((st) => { st.status = s; st.statusAt = Date.now(); });
     try { Core.emit('automator:state', { state: s, run: Run.wanted() }); } catch (_) { /* */ }
+    Pub.soon();
   }
   const get = () => (Tab.isMain() ? local : (stateStore.get() || {}).status || 'FOLLOWER');
   return { set, get };
@@ -597,6 +725,7 @@ const CubeMemo = (() => {
   const pollList = async () => {
     try {
       if (!Tab.isMain() || Guard.isFaulted() || !Kernel.isOn('dungeons') || Date.now() - listAt < 300000) return;
+      if (Core.realm && Core.realm.active && !Run.wanted()) return;                              // a runner whose Automator is stopped is only a signed-in tab: it polls nothing for a cosmetic memo
       const c = cubeStatusNow(); if (c && c.running && c.instanceId) return;                    // Cube Suite is live on an open Cube
       if (typeof Dungeons.instances !== 'function') return;
       listAt = Date.now(); await Dungeons.instances(false);                                      // the read calls fromList
@@ -642,7 +771,7 @@ const cubeSync = () => cubeSeq(async () => {
 const Run = (() => {
   let wanted = !!(stateStore.get() || {}).run;
   const pausedBy = new Set();
-  const persist = (v) => { wanted = v; stateStore.update((s) => { s.run = v; }); };
+  const persist = (v) => { wanted = v; stateStore.update((s) => { s.run = v; }); Pub.soon(); };
   function start() {
     if (wanted && !Run.halted()) return;
     if (!(monstersOn() && cfg.targets.length) && !cfg.tasks.cube.enabled && !Tasks.list().some((d) => d.tick && d.enabled())) { log('⚠️ nothing to run — tick a boss in Bosses or switch a task on in Tasks', 'warn'); return; }
@@ -668,7 +797,7 @@ const Run = (() => {
     if (!s) return;
     const w = !!s.run;
     if (w === wanted) return;
-    wanted = w;
+    wanted = w; Pub.soon();
     if (w) Kernel.engineStart(true); else { pausedBy.clear(); Engine.halt(); Kernel.engineStop(); try { Farm.stop(); } catch (_) { /* */ } }
     UI.dirty();
   });
@@ -711,6 +840,9 @@ const Kernel = (() => {
   }
   function engineStart(force) { if (!Tab.isMain()) return; keepAlive(true); if (!monstersOn()) { Engine.halt(); Status.set('RUNNING'); return; } Engine.start(force); }    // bosses switched off: the run is still on for the tasks
   function engineStop() { keepAlive(false); }
+  // Several runner tabs that start together (a browser restore) would all scan the site in the same second: a runner waits 0-4.9 s (its pid
+  // decides, 700 ms steps) before its first scan. The user's own tab never waits.
+  function lead() { try { if (!(Core.realm && Core.realm.active)) return 0; return (parseInt(String(Core.realm.pid).replace(/\D/g, '').slice(-3) || '0', 10) % 8) * 700; } catch (_) { return 0; } }
   function becameMain() {
     Board.load();                      // shared state is reloaded whenever leadership changes (3.0.0 never did)
     startBeat(); AF.recover();
@@ -718,7 +850,7 @@ const Kernel = (() => {
     // a restore that was cut short (page reload / crash) leaves the saved build behind with the run stopped: finish it once the engine's own recovery has settled
     setTimeout(() => { try { if (Tab.isMain() && !Run.wanted() && typeof Presets !== 'undefined' && Presets.origin.get()) Presets.restore('recovered after reload').catch(() => {}); } catch (_) { /* */ } }, 12000);
     for (const p of parts.values()) { try { p.onMain && p.onMain(); } catch (_) { /* */ } }
-    if (Run.wanted()) engineStart(true);
+    if (Run.wanted()) { const d = lead(); if (d) setTimeout(() => { try { if (Tab.isMain() && Run.wanted()) engineStart(true); } catch (_) { /* */ } }, d); else engineStart(true); }
     Status.set(Run.wanted() ? 'RUNNING' : 'STOPPED');
   }
   function becameIdle() {
@@ -2967,7 +3099,9 @@ Object.assign(Duels, (() => {
     const r = await play(qs, () => true, 30 * 60000);
     if (r === null) return;
     log(r ? '✅ Phase Duel won — returning to the boss' : '⚠️ Phase Duel not won — returning to the boss', r ? 'ok' : 'warn');
-    setTimeout(() => { location.href = '/battle.php?id=' + enc(new URLSearchParams(qs).get('active_id') || ''); }, 1200);
+    const back = '/battle.php?id=' + enc(new URLSearchParams(qs).get('active_id') || '');
+    // in a runner tab a plain location.href would leave the runner (and send the user's own cookie): go through the runner's own boot URL
+    setTimeout(() => { location.href = (Core.realm && Core.realm.active && Core.realm.url) ? Core.realm.url(Core.realm.pid, back) : back; }, 1200);
   }
   return { fight, bootPage };
 })());
@@ -5682,6 +5816,12 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 /* activity */
 .ma-log{display:flex;flex-direction:column;gap:4px;max-height:460px;overflow-y:auto;padding-right:2px}
 .ma-log::-webkit-scrollbar{width:6px}.ma-log::-webkit-scrollbar-thumb{background:#2b3859;border-radius:4px}
+.ma-dot.none{background:transparent;border:2px solid #6e7a9c;width:9px;height:9px}
+.ma-acc{position:relative;margin:0 0 7px}
+.ma-acc-trig{display:inline-flex;align-items:center;gap:7px;background:#11192d;border:1px solid #27324f;color:#e4ebff;border-radius:12px;padding:5px 10px;font:700 12px Arial,sans-serif;cursor:pointer}.ma-acc-trig:hover{border-color:#3b4a73}
+.ma-acc-menu{position:absolute;z-index:5;left:0;top:100%;margin-top:4px;min-width:240px;max-width:100%;background:#0d1322;border:1px solid #27324f;border-radius:14px;padding:4px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.ma-acc-it{display:flex;align-items:center;gap:8px;width:100%;background:none;border:0;color:#cfd8f7;text-align:left;padding:7px 9px;border-radius:10px;font:12px Arial,sans-serif;cursor:pointer}.ma-acc-it:hover{background:rgba(110,168,255,.1)}.ma-acc-it small{color:#8b97bd;margin-left:auto}
+.ma-cr{display:flex;align-items:center;gap:8px;padding:5px 2px}.ma-cr.same{opacity:.5}.ma-cr .t{flex:1;min-width:0}.ma-cr .t b{display:block;font-size:12px;color:#e4ebff}.ma-cr .t small{display:block;color:#8b97bd;font-size:11px}
 .ma-lview{margin:0 0 8px}.ma-lbar{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin:0 0 8px}.ma-lbar .ma-chips{flex:1;min-width:0}.ma-lic{display:flex;gap:4px;flex:0 0 auto}
 .ma-lq{width:100%;height:30px;margin:0 0 8px;font-size:12px}
 .ma-lday{align-self:center;margin:4px 0 0;padding:1px 10px;border-radius:999px;background:#0d1322;border:1px solid #1d2742;color:#7c88ad;font:700 10px Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase}
@@ -5691,7 +5831,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 .ma-ll span{min-width:0;overflow-wrap:anywhere}   /* a long line wraps inside its own column: it never runs back under the time */
 .ma-ll.ok{border-left-color:#33b57f;color:#8ee6a8}.ma-ll.warn{border-left-color:#e3b341;color:#ffd978}.ma-ll.err{border-left-color:#e5484d;color:#ff9a9a}
 .ma-src{display:inline-block;margin-right:6px;padding:1px 5px;border-radius:4px;border:1px solid #8b8d9844;background:#8b8d9822;color:#8b8d98;font:700 9px/1.3 Arial,sans-serif;letter-spacing:.04em;text-transform:uppercase;vertical-align:1px}   /* Cube Suite's own source colors */
-.ma-src.pvp{color:#7eb8f0;background:#7eb8f022;border-color:#7eb8f044}.ma-src.sa{color:#c49afa;background:#c49afa22;border-color:#c49afa44}.ma-src.pve{color:#8fd19e;background:#8fd19e22;border-color:#8fd19e44}.ma-src.sys{color:#71727d;background:#71727d22;border-color:#71727d44}
+.ma-src.acct{color:#b9d2ff;background:#6ea8ff22;border-color:#6ea8ff44}.ma-src.pvp{color:#7eb8f0;background:#7eb8f022;border-color:#7eb8f044}.ma-src.sa{color:#c49afa;background:#c49afa22;border-color:#c49afa44}.ma-src.pve{color:#8fd19e;background:#8fd19e22;border-color:#8fd19e44}.ma-src.sys{color:#71727d;background:#71727d22;border-color:#71727d44}
 .ma-ll.dmg{border-left-color:#e3b341;color:#ffe3a3}.ma-ll.skill{border-left-color:#a371f7;color:#d9c4ff}.ma-ll.info{border-left-color:#6ea8ff;color:#c9e6ff}
 .ma-ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 /* footer: status + Start / Stop, always visible */
@@ -6033,6 +6173,74 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     const pct = known && max > 0 ? Math.min(100, cur / max * 100) : 0;
     return h('div', { class: 'ma-meter ' + cls }, h('div', { class: 'ma-meter-top' }, h('span', {}, label), h('b', {}, known ? (txt || `${fmtNum(cur)} / ${fmtNum(max)}`) : '—')), h('div', { class: 'ma-bar' }, h('i', { style: { width: pct.toFixed(1) + '%' } })));
   };
+  /* ---- account dropdown (top of the panel) + opening another account's panel. That panel lives in ITS runner tab (the Automator's own config is
+   * not re-scoped), so "switch to this account" = open or focus its runner tab. ---- */
+  const UIM = { menu: false, note: '', t: 0 };
+  const noteFor = (res, pid) => (res && res.ok !== false ? '' : res && res.reason === 'popup-blocked' ? 'Your browser blocked the new tab. Allow pop-ups for this site and try again.' : res && res.reason === 'live-in-your-tab' ? Accts.nameOf(pid) + ' is already open in another normal tab of yours: switch to that tab.' : 'Could not open ' + Accts.nameOf(pid) + '.');
+  function say(msg) { UIM.note = msg; clearTimeout(UIM.t); if (msg) UIM.t = setTimeout(() => { UIM.note = ''; draw(); }, 7000); }
+  function openAcct(pid) { let res = null; try { res = Accts.openRunner(pid); } catch (_) { res = { ok: false, reason: 'error' }; } UIM.menu = false; say(noteFor(res || { ok: false }, pid)); draw(); }
+  const accDot = (r) => (r.self ? (Run.wanted() ? 'running' : '') : !r.open ? 'none' : /FIGHT|RUN|DUEL|SCAN|GRAVE|SWITCH|PLAN|FARM/.test(r.state || '') ? 'running' : r.auto ? 'waiting' : '');
+  function acctBar() {
+    let rows = []; try { rows = Accts.list(); } catch (_) { return null; }
+    if (rows.length < 2) return null;
+    const me = rows.find((r) => r.self) || rows[0];
+    return h('div', { class: 'ma-acc' },
+      h('button', { type: 'button', class: 'ma-acc-trig', title: 'Another account\'s panel opens in its own runner tab', onclick: () => { UIM.menu = !UIM.menu; draw(); } }, h('i', { class: 'ma-dot ' + accDot(me) }), 'as ' + me.name, h('span', {}, UIM.menu ? '▴' : '▾')),
+      UIM.menu ? h('div', { class: 'ma-acc-menu' }, rows.map((r) => h('button', { type: 'button', class: 'ma-acc-it', onclick: () => { if (r.self) { UIM.menu = false; draw(); } else openAcct(r.pid); } },
+        h('i', { class: 'ma-dot ' + accDot(r) }), r.name, h('small', {}, r.self ? 'this tab' : r.open ? (r.runner ? 'runner open' : 'open in a tab') : 'opens a runner')))) : null,
+      UIM.note ? h('div', { class: 'ma-alert info', style: { marginTop: '6px', marginBottom: 0 } }, UIM.note) : null);
+  }
+
+  /* Settings: copy / send between accounts. Pull = bring one account's groups into THIS one, push = send this account's groups to others. */
+  const CP = { open: false, dir: 'pull', src: '', dst: [], g: {} };
+  function copyCard() {
+    let accts = []; try { accts = Accts.list(); } catch (_) { return null; }
+    const me = Accts.mine(), others = accts.filter((a) => !a.self);
+    if (!me || !others.length) return null;
+    if (CP.dir === 'pull' && !others.some((o) => o.pid === CP.src)) CP.src = others[0].pid;
+    CP.dst = CP.dst.filter((p) => others.some((o) => o.pid === p));
+    const last = Copy.last();
+    const head = h('div', { class: 'ma-trow' }, h('b', { style: { flex: 1, fontSize: '12.5px' } }, '⧉ Copy settings'),
+      last ? btn('↶ Undo last copy', 'soft', () => { const n = Copy.undo(); say(n ? 'Put ' + n + ' setting group' + (n === 1 ? '' : 's') + ' back.' : ''); draw(); }) : null,
+      btn(CP.open ? 'Close' : 'Copy…', CP.open ? 'soft' : '', () => { CP.open = !CP.open; draw(); }));
+    if (!CP.open) return h('div', { class: 'ma-card' }, head, UIM.note ? h('div', { class: 'ma-note' }, UIM.note) : null);
+    const pull = CP.dir === 'pull', srcPid = pull ? CP.src : me, dsts = pull ? [me] : CP.dst;
+    const rows = dsts.length ? Copy.diff(srcPid, dsts) : Copy.groups.map((g) => ({ k: g.k, label: g.label, tab: g.tab, n: 0, of: 0, src: '', dst: '' }));
+    const ticked = (r) => r.n > 0 && CP.g[r.k] !== false, nOn = rows.filter(ticked).length;
+    const pickBtn = (a) => { const on = pull ? CP.src === a.pid : CP.dst.includes(a.pid); return h('button', { type: 'button', class: 'ma-chip' + (on ? ' on' : ''), onclick: () => { if (pull) CP.src = a.pid; else CP.dst = on ? CP.dst.filter((p) => p !== a.pid) : CP.dst.concat(a.pid); draw(); } }, a.name); };
+    return h('div', { class: 'ma-card' }, head,
+      h('div', { class: 'ma-seg', style: { margin: '8px 0 6px' } },
+        h('button', { type: 'button', class: 'ma-seg-btn' + (pull ? ' on' : ''), onclick: () => { CP.dir = 'pull'; draw(); } }, 'Pull into ' + accts.find((a) => a.self).name),
+        h('button', { type: 'button', class: 'ma-seg-btn' + (pull ? '' : ' on'), onclick: () => { CP.dir = 'push'; draw(); } }, 'Push to…')),
+      h('div', { class: 'ma-chips', style: { marginBottom: '6px' } }, h('span', { class: 'ma-note', style: { margin: '5px 6px 0 0' } }, pull ? 'from' : 'to'), others.map(pickBtn)),
+      !pull && !CP.dst.length ? h('div', { class: 'ma-note' }, 'Pick one or more accounts.') : rows.map((r) => h('div', { class: 'ma-cr' + (r.n ? '' : ' same'), 'data-g': r.k },
+        h('label', { class: 'ma-sw sm' }, h('input', { type: 'checkbox', checked: ticked(r) ? true : null, disabled: r.n ? null : true, onchange: (e) => { CP.g[r.k] = e.target.checked; draw(); } }), h('span', { class: 'ma-sl' })),
+        h('div', { class: 't' }, h('b', {}, r.label + ' '), h('small', {}, pull ? (r.n ? r.dst + ' → ' + r.src : 'same · ' + r.src) : (r.n ? r.src + ' · differs on ' + r.n + ' of ' + r.of : 'already the same · ' + r.src))))),
+      h('div', { class: 'ma-actions', style: { marginTop: '6px' } }, btn(nOn ? (pull ? 'Apply ' + nOn + ' group' + (nOn === 1 ? '' : 's') + ' here' : 'Send ' + nOn + ' group' + (nOn === 1 ? '' : 's') + ' to ' + dsts.length + ' account' + (dsts.length === 1 ? '' : 's')) : 'Nothing to copy', nOn ? 'success' : 'soft', () => {
+        if (!nOn) return;
+        const keys = rows.filter(ticked).map((r) => r.k), res = Copy.apply(srcPid, dsts, keys);
+        log('⧉ copied ' + res.groups + ' setting group' + (res.groups === 1 ? '' : 's') + (pull ? ' from ' + esc(Accts.nameOf(srcPid)) + ' into this account' : ' to ' + dsts.map((p) => esc(Accts.nameOf(p))).join(', ')), 'ok');
+        CP.open = false; CP.g = {}; say('Copied ' + res.groups + ' setting group' + (res.groups === 1 ? '' : 's') + (res.accounts > 1 ? ' to ' + res.accounts + ' accounts' : '') + '. A runner picks it up by itself.'); draw();
+      })),
+      h('div', { class: 'ma-note' }, 'Never copied: sign-in details, player ID, gear / pet / crystal picks and loadouts (they belong to one account\'s items). A runner tab picks the change up by itself.'));
+  }
+
+  /* Overview: one row per OTHER account (and this one): dot, name, what it is doing, its last line, Auto switch, open / close its runner tab.
+   * Hidden when there is only this account and no runner. */
+  function accountsCard() {
+    let rows = []; try { rows = Accts.list(); } catch (_) { return null; }
+    if (rows.length < 2 && !rows.some((r) => r.runner)) return null;
+    const dot = accDot;
+    const where = (r) => (r.self ? 'this tab' : r.open ? (r.runner ? 'runner tab open' : 'open in a tab') : 'no tab open');
+    const on = rows.filter((r) => r.auto).length;
+    return fold('ov:accounts', true, ['👥 Accounts', h('small', {}, `${rows.length} accounts · ${on} on Auto`)], () => rows.map((r) => h('div', { class: 'ma-q', 'data-pid': r.pid },
+      h('span', { class: 'ma-ico' }, h('i', { class: 'ma-dot ' + dot(r) })),
+      h('div', { class: 'ma-q-n', title: r.self ? null : 'Open ' + r.name + '\'s panel in its runner tab', style: r.self ? null : { cursor: 'pointer' }, onclick: r.self ? null : () => openAcct(r.pid) }, h('b', {}, r.name + (r.self ? ' (this tab)' : '')), h('small', {}, [where(r), r.state && !r.self ? (STATE_TXT[r.state] || r.state) : '', r.line].filter(Boolean).join(' · '))),
+      r.self ? null : sw(() => r.auto, (v) => { const res = Accts.setAuto(r.pid, v); say(noteFor(res, r.pid)); draw(); }),
+      r.self ? null : (r.open && r.runner ? btn('Close', '', () => { Accts.closeRunner(r.pid); setTimeout(() => draw(), 400); }) : r.open ? null : btn('Open', '', () => openAcct(r.pid))))),
+      { aside: UIM.note ? h('small', { class: 'ma-note' }, UIM.note) : null });
+  }
+
   function tHome() {
     const st = Status.get(), cur = Engine.current(), out = [];
     const gi = Guard.info(); if (gi.faulted || gi.lastInfo) out.push(h('div', { class: 'ma-alert' }, '🔒 ' + (gi.lastInfo || gi.faulted) + (gi.lastInfo === 'unconfigured' ? ' — add a login source (Account Switcher) or sign in by hand' : '')));
@@ -6059,6 +6267,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     out.push(h('div', { class: 'ma-vitals', style: { marginTop: '8px', marginBottom: 0 } },
       meter('HP', Me.hp, Me.maxHp, 'hp', Me.hpKnown), meter('Stam', Me.stam(), Me.maxStam(), 'st', Me.stamKnown()),
       meter('Mana', Me.mp, Me.maxMp, 'mp', Me.mpKnown), meter('Lv ' + (Me.level() || '?'), xp || 0, 100, 'xp', xp != null, xp != null ? xp.toFixed(1) + '%' : '')));
+    const acc = accountsCard(); if (acc) out.push(acc);
 
     // bosses being farmed: a one-line summary, the ones that are up right now, and everything else folded away
     const sel = selectedEntries();
@@ -6760,6 +6969,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     const cls = effectiveClass(), cs = cls ? CLASS_SKILLS[cls] : null;
     const skillOn = cfg.useClassSkill;
     return [
+      copyCard(),
       caption('Potions & loot'),
       group(
         srow('⚡', 'Stamina', 'Drinks a potion when you run out', sw(() => S.enabled, (v) => { S.enabled = v; }), S.enabled ? [
@@ -6803,21 +7013,39 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 
   const unesc = (t) => String(t).replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');   // log lines were escaped for html but are shown as text
   const logRow = (r) => h('div', { class: 'ma-ll ' + r.k }, h('b', { title: r.at ? new Date(r.at).toLocaleString() + ' (your browser clock)' : 'your browser clock' }, r.t),
-    r.cube ? h('span', {}, h('i', { class: 'ma-src ' + r.src }, CUBE_SRC[r.src] || r.src), r.msg)         // a Cube Suite line: its source badge (colored like its own log), then the message as plain text (it is raw, not html)
-      : h('span', {}, unesc(r.m.replace(/<[^>]+>/g, ''))));
+    r.cube ? h('span', {}, r.a ? h('i', { class: 'ma-src acct' }, r.a) : null, h('i', { class: 'ma-src ' + r.src }, CUBE_SRC[r.src] || r.src), r.msg)         // a Cube Suite line: its source badge (colored like its own log), then the message as plain text (it is raw, not html)
+      : h('span', {}, r.a ? h('i', { class: 'ma-src acct' }, r.a) : null, unesc(String(r.m).replace(/<[^>]+>/g, ''))));
   let lastRow = null;                                               // newest log line already on screen
   /* view state (not saved): what is searched, how many lines are on screen, Automator or Cube */
   const LOG_PAGE = 200;
   let logQ = '', logLim = LOG_PAGE, logView = 'automator', logCF = 'all', logDayLbl = '';
+  let logAcc = 'me';                                                // whose lines: 'me' (this account), an account's player id, or 'all' (the master log)
   const strip = (m) => unesc(String(m).replace(/<[^>]+>/g, ''));
   const logDay = (at) => { if (!at) return ''; const d = new Date(at), n = new Date(), y = new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1); return d.toDateString() === n.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
   const cubeLogCap = () => { try { return Core.cap('cube.log.get'); } catch (_) { return null; } };
   const CUBE_SRC = { pvp: 'PvP', sa: 'SA', pve: 'PvE', sys: 'Sys' };
   const cubeLines = () => { try { const f = cubeLogCap(), r = f ? f({}) : null; return ((r && r.lines) || []).map((l) => ({ t: l.time, at: l.at, src: l.source, k: l.level === 'error' ? 'err' : l.level === 'warn' ? 'warn' : 'info', m: (CUBE_SRC[l.source] || l.source) + ' · ' + l.msg, msg: String(l.msg == null ? '' : l.msg), cube: true })); } catch (_) { return []; } };
+  const cubeRowOf = (l) => ({ t: l.time, at: l.at, src: l.source, k: l.level === 'error' ? 'err' : l.level === 'warn' ? 'warn' : 'info', m: (CUBE_SRC[l.source] || l.source) + ' · ' + l.msg, msg: String(l.msg == null ? '' : l.msg), cube: true });
+  const cubeRowsAt = (pid) => {                                      // another account's Cube Suite log: a runner keeps it under its own key, the user's own tab under the plain one
+    try { const nat = Accts.nativePid(), raw = JSON.parse(localStorage.getItem('ds_suite_log_shared_v1' + (pid === nat ? '' : '@' + pid)) || '[]'); return (Array.isArray(raw) ? raw : []).map(cubeRowOf); } catch (_) { return []; }
+  };
+  const logPids = () => { const me = Accts.mine(); if (logAcc === 'me' || !me) return [me]; if (logAcc === 'all') return Accts.list().map((a) => a.pid); return [logAcc]; };
+  const masterOn = () => { const p = logPids(); return !(p.length === 1 && p[0] === Accts.mine()); };
+  function srcRows(cube) {                                           // the lines behind the current view: this account's own, or merged (oldest first) with the account's name on every row
+    if (!masterOn()) return cube ? cubeLines() : Log.all();
+    const me = Accts.mine(), out = [];
+    for (const pid of logPids()) {
+      const name = Accts.nameOf(pid);
+      let rows; try { rows = pid === me ? (cube ? cubeLines() : Log.all()) : cube ? cubeRowsAt(pid) : (Core.store.at(pid, ID + '-log', { def: [] }).get() || []); } catch (_) { rows = []; }
+      for (const r of Array.isArray(rows) ? rows : []) out.push(Object.assign({}, r, { a: name }));
+    }
+    return out.sort((x, y) => (x.at || 0) - (y.at || 0));
+  }
   const logHit = (r) => !logQ || strip(r.m).toLowerCase().includes(logQ.toLowerCase());
+  const effFilter = () => { const f = cfg.logFilter || 'all'; return f === 'skips' && masterOn() ? 'all' : f; };      // skip reasons exist for this account only
   function logList() {                                               // every line behind the current view, newest last (the page cut comes later)
-    if (logView === 'cube') return cubeLines().filter((r) => (logCF === 'all' || r.k === logCF || r.src === logCF) && logHit(r));
-    const f = cfg.logFilter || 'all'; return Log.all().filter((r) => (f === 'all' || r.k === f) && logHit(r));
+    if (logView === 'cube') return srcRows(true).filter((r) => (logCF === 'all' || r.k === logCF || r.src === logCF) && logHit(r));
+    const f = effFilter(); return srcRows(false).filter((r) => (f === 'all' || r.k === f) && logHit(r));
   }
   function fillLog(box) {                                            // newest LOG_PAGE lines, a day divider where the day changes, \"Load older\" on top
     const all = logList(), shown = all.slice(-logLim), more = all.length - shown.length, kids = []; logDayLbl = '';
@@ -6835,7 +7063,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   }
   function paintLog() {                                              // a new log line only appends a row: no rebuild of the panel or the list
     const box = root && root.querySelector('.ma-log'), f = cfg.logFilter || 'all', all = Log.all(), i = all.indexOf(lastRow);
-    if (!box || !lastRow || f === 'skips' || i < 0 || logView !== 'automator') return false;
+    if (!box || !lastRow || f === 'skips' || i < 0 || logView !== 'automator' || masterOn()) return false;
     const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30, add = all.slice(i + 1).filter((r) => (f === 'all' || r.k === f) && logHit(r));
     if (logQ || box.querySelectorAll('.ma-ll').length + add.length > logLim) fillLog(box);       // a search or a full page: redraw the list (it is at most a page long)
     else add.forEach((r) => { const d = logDay(r.at); if (d && d !== logDayLbl) { logDayLbl = d; box.append(h('div', { class: 'ma-lday' }, d)); } box.append(logRow(r)); });
@@ -6844,15 +7072,18 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   }
   function tActivity() {
     const cubeOk = !!cubeLogCap(); if (!cubeOk) logView = 'automator';
-    const cube = logView === 'cube', f = cube ? logCF : (cfg.logFilter || 'all'), all = Log.all(); lastRow = all[all.length - 1] || null;
-    const src = cube ? cubeLines() : all, cnt = (k) => src.filter((r) => r.k === k).length, cs = (k) => src.filter((r) => r.src === k).length, l = Diag.last(), nSkip = Object.values(Diag.counts).reduce((a, b) => a + b, 0);
+    const cube = logView === 'cube', f = cube ? logCF : effFilter(), master = masterOn(), all = Log.all(); lastRow = all[all.length - 1] || null;
+    const src = srcRows(cube), cnt = (k) => src.filter((r) => r.k === k).length, cs = (k) => src.filter((r) => r.src === k).length, l = Diag.last(), nSkip = Object.values(Diag.counts).reduce((a, b) => a + b, 0);
     const chipDefs = cube ? [['all', 'All', src.length], ['pvp', 'PvP', cs('pvp')], ['sa', 'SA', cs('sa')], ['pve', 'PvE', cs('pve')], ['sys', 'Sys', cs('sys')], ['warn', 'Warnings', cnt('warn')], ['err', 'Errors', cnt('err')]]
-      : [['all', 'All', all.length], ['dmg', 'Hits', cnt('dmg')], ['skill', 'Skills', cnt('skill')], ['warn', 'Warnings', cnt('warn')], ['err', 'Errors', cnt('err')], ['skips', 'Skips', nSkip]];
+      : [['all', 'All', src.length], ['dmg', 'Hits', cnt('dmg')], ['skill', 'Skills', cnt('skill')], ['warn', 'Warnings', cnt('warn')], ['err', 'Errors', cnt('err')], ...(master ? [] : [['skips', 'Skips', nSkip]])];
     const ib = (ico, tip, fn) => h('button', { type: 'button', class: 'ma-ib', title: tip, 'aria-label': tip, onclick: (e) => { stop(e); fn(); } }, ico);
-    const out = [cubeOk ? h('div', { class: 'ma-lview' }, seg([['automator', 'Automator'], ['cube', 'Cube']], logView, (v) => { logView = v; logLim = LOG_PAGE; })) : null,
-      cube ? null : h('div', { class: 'ma-alert info' }, l.reason ? h('span', {}, h('b', {}, 'Last skip: '), `${l.reason}${l.detail ? ' — ' + l.detail : ''} · ${ago(l.at)}`) : 'Nothing has been skipped. It attacks whenever a boss is up and under its cap.'),
+    let accts = []; try { accts = Accts.list(); } catch (_) { /* */ }
+    const accBar = accts.length > 1 ? h('div', { class: 'ma-chips', style: { marginBottom: '8px' } }, [['me', 'This account'], ...accts.filter((a) => !a.self).map((a) => [a.pid, a.name]), ['all', 'All accounts']].map(([v, label]) =>
+      h('button', { type: 'button', class: 'ma-chip' + (v === logAcc ? ' on' : ''), onclick: () => { logAcc = v; logLim = LOG_PAGE; draw(); } }, label))) : null;
+    const out = [cubeOk ? h('div', { class: 'ma-lview' }, seg([['automator', 'Automator'], ['cube', 'Cube']], logView, (v) => { logView = v; logLim = LOG_PAGE; })) : null, accBar,
+      cube || master ? null : h('div', { class: 'ma-alert info' }, l.reason ? h('span', {}, h('b', {}, 'Last skip: '), `${l.reason}${l.detail ? ' — ' + l.detail : ''} · ${ago(l.at)}`) : 'Nothing has been skipped. It attacks whenever a boss is up and under its cap.'),
       h('div', { class: 'ma-lbar' }, h('div', { class: 'ma-chips' }, chipDefs.map(([v, label, n]) => h('button', { type: 'button', class: 'ma-chip' + (v === f ? ' on' : ''), onclick: () => { logLim = LOG_PAGE; if (cube) logCF = v; else { cfg.logFilter = v; saveCfg(); } draw(); } }, label, n ? h('i', {}, n) : null))),
-        f === 'skips' && !cube ? null : h('div', { class: 'ma-lic' }, ib('⬇', 'Export what is shown as a .txt', exportLog), cube ? null : ib('🗑', 'Clear the log', () => { if (confirm('Clear the whole log (' + fmtNum(all.length) + ' lines)?')) Log.clear(); })))];
+        f === 'skips' && !cube ? null : h('div', { class: 'ma-lic' }, ib('⬇', 'Export what is shown as a .txt', exportLog), cube || master ? null : ib('🗑', 'Clear the log', () => { if (confirm('Clear the whole log (' + fmtNum(all.length) + ' lines)?')) Log.clear(); })))];
     if (f === 'skips' && !cube) {
       const counts = Object.entries(Diag.counts).sort((a, b) => b[1] - a[1]);
       out.push(counts.length ? h('div', { class: 'ma-chips', style: { marginBottom: '10px' } }, counts.map(([k, n]) => pill(`${k} · ${n}`, 'warn'))) : null);
@@ -6862,7 +7093,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
       const box = h('div', { class: 'ma-log' });
       out.push(h('input', { class: 'ma-in ma-lq', type: 'search', placeholder: 'Search the log', value: logQ, onclick: stop, oninput: (e) => { logQ = e.target.value; logLim = LOG_PAGE; const b = root.querySelector('.ma-log'); if (b) { fillLog(b); b.scrollTop = b.scrollHeight; } } }));
       fillLog(box); out.push(box);
-      if (!cube) out.push(note(`${fmtNum(all.length)} lines kept · warnings, errors and info keep up to 2,000, hits and skills the last 300`));
+      if (!cube && !master) out.push(note(`${fmtNum(all.length)} lines kept · warnings, errors and info keep up to 2,000, hits and skills the last 300`));
     }
     return out;
   }
@@ -6876,7 +7107,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   function draw(auto) {
     if (!root || !shown || !root.isConnected) return;
     let body; try { body = BUILD[tab]() } catch (e) { body = [h('div', { class: 'ma-alert' }, 'panel error: ' + e.message)]; console.warn('[automator] panel', e); }
-    const next = [tabsBar(), h('div', { class: 'ma-body' }, ...[].concat(body).filter(Boolean)), footer()];
+    const next = [acctBar(), tabsBar(), h('div', { class: 'ma-body' }, ...[].concat(body).filter(Boolean)), footer()].filter(Boolean);
     const tmp = document.createElement('div'); tmp.append(...next);
     const sig = tab + '\u0003' + sigOf(tmp);
     if (auto === true && sig === lastSig && root.firstChild) return;
@@ -6892,7 +7123,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   if (typeof Core.on === 'function') Core.on('caps:changed', (d) => { if (shown && d && (d.added || []).some((n) => n.startsWith('preset.') || n === 'cube.log.get')) schedule(300); });   // a preset addon loaded late
   UI.hook((what) => { if (!shown) return; if (what === 'scan') { if (tab === 'bosses') paintScan(); return; } if (what === 'log' && tab === 'activity' && paintLog()) return; if (what === undefined || what === 'status' || what === 'tasks' || DIRTY_TAB[what] === tab) schedule(); });
   let beat = 0;
-  setInterval(() => { if (!shown || !root || !root.isConnected || document.hidden) return; if (++beat % 3 === 0 && (tab === 'home' || tab === 'tasks' || tab === 'settings' || (tab === 'bosses' && ui.bsec === 'dungeons' && cubeSt()) || (tab === 'activity' && logView === 'cube')) && !typing()) draw(true); }, 1000);   // overview: vitals + timers refresh every 3 s
+  setInterval(() => { if (!shown || !root || !root.isConnected || document.hidden) return; if (++beat % 3 === 0 && (tab === 'home' || tab === 'tasks' || tab === 'settings' || (tab === 'bosses' && ui.bsec === 'dungeons' && cubeSt()) || (tab === 'activity' && (logView === 'cube' || masterOn()))) && !typing()) draw(true); }, 1000);   // overview: vitals + timers refresh every 3 s
 
   function register() {
     Core.float.add({ id: ID, title: 'Automator', icon: '🤖', order: 40, width: 560,
