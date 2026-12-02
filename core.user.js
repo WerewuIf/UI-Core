@@ -1,11 +1,14 @@
 // ==UserScript==
 // @name         Core (addon loader)
 // @namespace    https://example.local/
-// @version      4.0.1
+// @version      4.1.0
 // @description  Tiny bootstrap: loads Core from GitHub and keeps it up to date by itself, like the addons.
 // @match        https://demonicscans.org/*
 // @run-at       document-start
-// @grant        none
+// @connect      demonicscans.org
+// @grant        GM_xmlhttpRequest
+// @grant        GM.xmlHttpRequest
+// @grant        unsafeWindow
 // @updateURL    https://raw.githubusercontent.com/WerewuIf/UI-Core/main/core.user.js
 // @downloadURL  https://raw.githubusercontent.com/WerewuIf/UI-Core/main/core.user.js
 // ==/UserScript==
@@ -21,12 +24,42 @@
  *     set aside and the last copy that started fine keeps running.
  *   - First ever load (nothing saved yet) has to fetch core.js once before anything appears.
  *
+ * 4.1: several accounts at once. The grants above exist for ONE reason: a "runner" tab (a tab opened with ?core_profile=<pid>, see
+ * GOALS.md) plays another account through its own cookie jar, and only Tampermonkey can make a request that carries cookies of our choosing.
+ *   - Core itself still runs in the PAGE (this whole file's logic is injected as a <script>, so it sees page globals exactly as it did with
+ *     @grant none). Only a tiny responder stays in Tampermonkey's sandbox: it answers requests that arrive on a private BroadcastChannel
+ *     (its name is a random token known to this tab only; a BroadcastChannel survives document.open(), unlike window listeners), for the
+ *     game's own origin only, always with anonymous:true (the browser's real cookies are never attached).
+ *   - Without the grants (or if the page blocks inline scripts) this file behaves exactly like 4.0: no bridge, no runners.
+ *   - In a runner tab runner-boot.js (next to core.js) runs BEFORE core.js: it signs that account in and writes its page into the tab.
+ *
  * Keep core.js and this file at the repo ROOT, next to addons.json. This file only needs a new @version
  * (and a Tampermonkey update) if CORE_URL or this bootstrap logic itself changes.
  * ========================================================================== */
-(function (root) {
+(function (sandbox) {
   'use strict';
+
+  // Everything below up to "end of page side" runs in the PAGE (see the note above), or right here when there is no bridge.
+  function pageSide(root, bridgeToken) {
   if (root.__coreBoot) return;
+
+  // The page's end of the Tampermonkey bridge: window.__coreGM(details) -> Promise<{ status, statusText, headers, body: ArrayBuffer, finalUrl }>
+  function makeClient(token) {
+    const ch = new root.BroadcastChannel('core-gm:' + token), waits = new Map();
+    let n = 0;
+    ch.onmessage = (e) => {
+      const m = e.data; if (!m || m.t !== 'res') return;
+      const w = waits.get(m.id); if (!w) return;
+      waits.delete(m.id);
+      if (m.ok) w.res(m.r); else w.rej(new Error(m.err || 'request failed'));
+    };
+    root.__coreGM = (d) => new Promise((res, rej) => {
+      const id = ++n; waits.set(id, { res, rej });
+      try { ch.postMessage({ t: 'req', id, d }); } catch (err) { waits.delete(id); rej(err); return; }
+      setTimeout(() => { if (waits.delete(id)) rej(new Error('the request bridge did not answer in 60 s')); }, 60000);
+    });
+  }
+  if (bridgeToken && root.BroadcastChannel) { try { makeClient(bridgeToken); } catch (_) { /* no bridge: single-account behaviour */ } }
 
   const CORE_URL = 'https://raw.githubusercontent.com/WerewuIf/UI-Core/refs/heads/main/addons/core.js';
   const K = 'coreboot:code', K_GOOD = 'coreboot:good', K_BAD = 'coreboot:bad';
@@ -78,8 +111,8 @@
   function parses(code) {
     try { new Function(code); return true; } catch (err) { return !(err instanceof SyntaxError); }
   }
-  function run(code, tag) {
-    const body = code + '\n//# sourceURL=' + CORE_URL + (tag ? '#' + tag : '');
+  function run(code, tag, srcUrl) {
+    const body = code + '\n//# sourceURL=' + (srcUrl || CORE_URL) + (tag ? '#' + tag : '');
     let fn = null;
     try { fn = new Function(body); } catch (err) { if (err instanceof SyntaxError) throw err; /* CSP blocks eval -> inline fallback */ }
     if (fn) { fn(); return; }
@@ -87,6 +120,25 @@
     s.textContent = '(function(){' + body + '\n})();';
     (document.head || document.documentElement).appendChild(s);
     s.remove();
+  }
+
+  // ---- runner tabs: runner-boot.js runs first (cached copy at once, refreshed in the background; the very first runner waits for the network once) ----
+  const REALM = new URLSearchParams(root.location.search).get('core_profile') || '';
+  const REALM_URL = CORE_URL.replace(/core\.js$/, 'runner-boot.js'), K_REALM = 'coreboot:realm';
+  function showRealmError(msg) {
+    warn('runner for ' + REALM + ' did not start:', msg);
+    const put = () => { try { document.documentElement.innerHTML = '<head><meta charset="utf-8"><title>Runner failed</title></head><body style="font:15px system-ui;background:#0e1118;color:#e0e4ff;padding:32px"><h2>Runner for player ' + String(REALM).replace(/[^\w-]/g, '') + ' did not start</h2><p></p><p style="opacity:.7">Nothing was changed in your own session. Fix the cause and reload this tab.</p></body>'; document.querySelector('p').textContent = String(msg); } catch (_) { /* */ } };
+    if (document.documentElement) put(); else document.addEventListener('DOMContentLoaded', put);
+  }
+  async function bootRealm() {
+    if (typeof root.__coreGM !== 'function') throw new Error('the request bridge is missing. This needs the 4.1 loader with Tampermonkey grants allowed (GM_xmlhttpRequest, @connect demonicscans.org), and a page that allows an inline script.');
+    const rec = ls.get(K_REALM);
+    let code = rec && rec.code;
+    const refresh = fetchText(REALM_URL).then((t) => { if (!parses(t)) throw new Error('runner-boot.js does not parse'); if (!rec || rec.code !== t) ls.set(K_REALM, { code: t, ts: Date.now() }); return t; });
+    if (!code) code = await refresh; else refresh.catch(() => { /* offline: the saved copy runs */ });
+    run(code, 'realm', REALM_URL);
+    if (!root.__coreRealm) throw new Error('runner-boot.js ran but did not set up the runner');
+    return root.__coreRealm.boot();
   }
   const started = () => !!(root.Core && root.Core.__isCore);
   function start(code, tag) {
@@ -132,8 +184,9 @@
     }, 4000);
   }
 
-  root.__coreBoot = { version: '4.0.1', url: CORE_URL, check, pending, readyVersion };
+  root.__coreBoot = { version: '4.1.0', url: CORE_URL, check, pending, readyVersion };
 
+  function startCore() {
   const saved = ls.get(K);
   if (saved && saved.code) {
     running = saved.code;
@@ -149,7 +202,7 @@
       }
     }
     if (ok) rememberGood(running);
-    revalidate();
+    if (!REALM) revalidate();                 // a runner leaves update checks to the main tab (one check, one toast, one write)
   } else {
     // First ever load: nothing saved, so this is the one time we have to wait for the network.
     fetchText(CORE_URL).then((text) => {
@@ -159,4 +212,47 @@
       if (start(text)) rememberGood(text);
     }).catch((err) => warn('could not load core.js (will try again on the next page)', err));
   }
+  }
+  if (REALM) bootRealm().then(startCore, (err) => showRealmError((err && err.message) || err)); else startCore();
+  }   // ---- end of page side ----
+
+  // ---- Tampermonkey side ------------------------------------------------------------------------------------------------------------------
+  const gmx = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest
+    : (typeof GM !== 'undefined' && GM && typeof GM.xmlHttpRequest === 'function' ? GM.xmlHttpRequest.bind(GM) : null);
+  if (!gmx || !sandbox.BroadcastChannel) { pageSide(sandbox, null); return; }   // @grant none behaviour: exactly 4.0
+
+  const token = Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2);
+  const ch = new sandbox.BroadcastChannel('core-gm:' + token);
+  const METHODS = /^(GET|POST|HEAD|PUT|PATCH|DELETE)$/;
+  ch.onmessage = (e) => {
+    const m = e.data; if (!m || m.t !== 'req' || !m.d) return;
+    const reply = (ok, r, err) => { try { ch.postMessage({ t: 'res', id: m.id, ok, r, err }); } catch (_) { /* */ } };
+    let u, d = m.d;
+    try { u = new URL(d.url, sandbox.location.href); } catch (_) { reply(false, null, 'bad url'); return; }
+    if (u.origin !== sandbox.location.origin) { reply(false, null, 'the bridge only talks to ' + sandbox.location.origin); return; }
+    const method = String(d.method || 'GET').toUpperCase();
+    if (!METHODS.test(method)) { reply(false, null, 'method not allowed'); return; }
+    try {
+      gmx({
+        method, url: u.href, headers: d.headers || {},
+        data: d.body instanceof ArrayBuffer ? new Blob([d.body]) : d.body,
+        anonymous: true,                                    // never the browser's own cookies: the page supplies the jar's Cookie header itself
+        redirect: d.redirect === 'follow' ? 'follow' : 'manual',
+        responseType: 'arraybuffer', timeout: 55000,
+        onload: (r) => reply(true, { status: r.status, statusText: r.statusText || '', headers: r.responseHeaders || '', body: r.response, finalUrl: r.finalUrl || u.href }),
+        onerror: () => reply(false, null, 'network error'), ontimeout: () => reply(false, null, 'timeout'), onabort: () => reply(false, null, 'aborted'),
+      });
+    } catch (err) { reply(false, null, String((err && err.message) || err)); }
+  };
+
+  const page = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : sandbox;
+  const inject = () => {
+    const s = document.createElement('script');
+    s.textContent = '(' + pageSide.toString() + ')(window, ' + JSON.stringify(token) + ');';
+    (document.head || document.documentElement).appendChild(s);
+    s.remove();
+    if (!page.__coreBoot) { console.warn('[Core boot] the page did not run the injected loader (inline scripts blocked?); running without the request bridge'); pageSide(page, null); }
+  };
+  if (document.documentElement) inject();
+  else { const mo = new MutationObserver(() => { if (document.documentElement) { mo.disconnect(); inject(); } }); mo.observe(document, { childList: true }); }
 })(window);
