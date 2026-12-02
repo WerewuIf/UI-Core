@@ -33,13 +33,28 @@
   // >>> Raw URL of addons.json
   const CONFIG = { manifest: 'https://raw.githubusercontent.com/WerewuIf/UI-Core/main/addons.json' };
 
-  const API = 6;   // 6: Core.model (shared parsed page data) + Core.tx (cross-tab locked, journaled write lane).  5: capabilities (Core.call / cap / caps / has / when, `provides`).  4: Core.auth.  3: Core.potions, Core.me.apply / addExp / fromAttack / ingest / sync
+  const API = 7;   // 7: Core.realm (one account per runner tab: per-account locks / buses / keys), Core.runners, Core.store.at.  6: Core.model (shared parsed page data) + Core.tx (cross-tab locked, journaled write lane).  5: capabilities (Core.call / cap / caps / has / when, `provides`).  4: Core.auth.  3: Core.potions, Core.me.apply / addExp / fromAttack / ingest / sync
   if (root.Core && root.Core.__isCore) {
     if (root.Core.apiLevel < API) console.warn('[Core] an older core (api ' + root.Core.apiLevel + ') is already loaded; this script wants ' + API + '.');
     return;
   }
 
   const TAB = Math.random().toString(36).slice(2);
+
+  // ---- realm: one account's RUNNER tab is  <any page>?core_profile=<pid>  (see GOALS.md) -----------------------------------------------
+  // Everything the browser shares between tabs by NAME (Web Locks, BroadcastChannel buses, the two single-account storage keys) is
+  // suffixed with "@<pid>" in a runner, so two accounts' tabs in one browser never elect, hear or overwrite each other. Without the
+  // parameter nothing changes: rn(x) === x, and no lock is touched.
+  const REALM = (() => { try { return new URLSearchParams(root.location.search).get('core_profile') || ''; } catch (_) { return ''; } })();
+  const rn = (name) => (REALM ? name + '@' + REALM : name);
+  if (REALM && root.navigator && root.navigator.locks && !root.navigator.locks.__coreRealm) {
+    // ONE place covers Core.lock, Core.tab, Core.auth, Core.cookies, Core.potions, Core.tx and any addon's raw navigator.locks.request.
+    const L = root.navigator.locks, orig = L.request.bind(L);
+    try {
+      Object.defineProperty(L, 'request', { configurable: true, value: function (name, ...rest) { return orig(rn(String(name)), ...rest); } });
+      Object.defineProperty(L, '__coreRealm', { configurable: true, value: REALM });
+    } catch (_) { /* a browser that will not let us: the realm's locks stay shared, and Core.realm.probe() says so */ }
+  }
   const warn = (...a) => console.warn('[Core]', ...a);
   const dlog = (...a) => { if (Core.debug) console.log('[Core]', ...a); };
 
@@ -127,7 +142,7 @@
 
   /* --------------------------------------------------------- event bus --- */
   const handlers = new Map();
-  const bc = root.BroadcastChannel ? new root.BroadcastChannel('core-bus') : null;
+  const bc = root.BroadcastChannel ? new root.BroadcastChannel(rn('core-bus')) : null;
   function dispatch(evt, data) {
     const set = handlers.get(evt);
     if (set) [...set].forEach((fn) => { try { fn(data, evt); } catch (e) { warn('handler for "' + evt + '" threw', e); } });
@@ -147,6 +162,7 @@
   // but e.g. the event map has no sidebar and only exposes the id in its #ecConfig JSON.
   const player = {
     id() {
+      if (REALM) return REALM;                 // a runner IS this account, whatever the written page says
       if (pidCache) return pidCache;
       let pid = null;
       try {
@@ -160,8 +176,8 @@
           if (u) pid = String(u);
         }
       } catch (_) { /* fall through to the remembered id */ }
-      if (pid) { pidCache = pid; try { localStorage.setItem('core:lastPid', pid); } catch (_) { /* */ } return pid; }
-      try { return localStorage.getItem('core:lastPid') || 'default'; } catch (_) { return 'default'; }
+      if (pid) { pidCache = pid; try { localStorage.setItem(rn('core:lastPid'), pid); } catch (_) { /* */ } return pid; }
+      try { return localStorage.getItem(rn('core:lastPid')) || 'default'; } catch (_) { return 'default'; }
     },
     // Who am I: { id, name, level, avatar } read from the sidebar block (.small-user); level falls back to the top bar.
     // id is null when unknown; name / level / avatar are null on pages without the sidebar. avatar is an absolute URL.
@@ -394,6 +410,10 @@
         id = String(id); mem.delete(id); rmLs(id);
         if (codeOk) { try { await idbRun('readwrite', (st) => { st.delete(id); }, CODE_DB, 'code'); } catch (e) { idbFail('code delete', e); } }
       },
+      // A runner tab does not need the saved source text once its addons have started (measured: ~4 MB of a ~10.5 MB heap per runner). The record
+      // stays (url / version / time) but its `code` is emptied, so every reader treats it as "nothing saved here": no refresh is started from it and a
+      // late start of an addon fetches again. Nothing is written to IndexedDB: the copies there are shared and stay as they are.
+      release() { mem.forEach((v, k) => { if (v && v.code) mem.set(k, Object.assign({}, v, { code: '' })); }); },
       legacy: (id) => lsCode(id),                          // a copy still in localStorage (IndexedDB unavailable or not read yet)
       ids: () => [...new Set([...mem.keys(), ...lsCodeIds()])],   // every addon that has a saved copy, wherever it is kept
       stats() { let chars = 0; mem.forEach((v) => { chars += (v.code || '').length; }); return { where: codeOk ? 'IndexedDB' : 'localStorage', count: mem.size, chars }; },
@@ -457,12 +477,33 @@
     storeKeys.set(ns, keyOf);
     return api;
   }
-  const fireStore = (key, text) => storeKeys.forEach((keyOf, ns) => {
-    if (keyOf() !== key) return;
-    let v; try { v = text == null ? undefined : JSON.parse(text); } catch (_) { return; }
-    dispatch('store:' + ns, v);
-  });
+  const atWatch = new Map();   // key -> Set(cb): watchers made by store.at()
+  const fireStore = (key, text) => {
+    storeKeys.forEach((keyOf, ns) => {
+      if (keyOf() !== key) return;
+      let v; try { v = text == null ? undefined : JSON.parse(text); } catch (_) { return; }
+      dispatch('store:' + ns, v);
+    });
+    const w = atWatch.get(key);
+    if (w && w.size) { let v; try { v = text == null ? undefined : JSON.parse(text); } catch (_) { return; } [...w].forEach((cb) => { try { cb(v); } catch (e) { warn('store.at watcher threw', e); } }); }
+  };
   root.addEventListener('storage', (e) => fireStore(e.key, storage.read(e.key) != null && e.newValue != null ? storage.read(e.key) : e.newValue));
+  // Core.store.at(pid, ns, { def })  another account's store: the SAME blob Core.store(ns) keeps for that player ('core:<pid>:<ns>').
+  // This is how an account's tab reads or changes another account's settings (copy / send, the Auto flag, the master log). A write made
+  // here reaches that account's runner through the browser's own `storage` event, so its Core.store(ns).watch fires with no extra channel.
+  //   get() · set(v) · update(fn) · watch(cb) -> unsubscribe     (watch also fires for writes made in this tab)
+  store.at = function (pid, ns, o = {}) {
+    const key = 'core:' + pid + ':' + ns;
+    const fresh = () => (o.def === undefined ? undefined : JSON.parse(JSON.stringify(o.def)));
+    const api = {
+      key,
+      get() { try { const raw = storage.read(key); return raw == null ? fresh() : JSON.parse(raw); } catch (_) { return fresh(); } },
+      set(v) { const text = JSON.stringify(v); try { storage.save(key, text); } catch (e) { warn('store.at write failed', key, e); } fireStore(key, text); return v; },
+      update(fn) { const cur = api.get(); const r = fn(cur); return api.set(r === undefined ? cur : r); },
+      watch(cb) { let w = atWatch.get(key); if (!w) atWatch.set(key, w = new Set()); w.add(cb); return () => w.delete(cb); },
+    };
+    return api;
+  };
   storage.onExternal = fireStore;      // another tab moved a value to / from IndexedDB
 
   /* --------------------------------------------------------------- net --- */
@@ -652,7 +693,7 @@
   // hide_dead_monsters / show_dead_bosses_only are browser-wide; swapping them for a
   // fetch must be serialized across ALL tabs and restored even if a tab dies mid-fetch.
   const cookies = (() => {
-    const LOCK = 'guild-suite-monster-cookies', BACKUP = 'guildSuiteCookieBackup';
+    const LOCK = 'guild-suite-monster-cookies', BACKUP = rn('guildSuiteCookieBackup');
     const NAMES = ['hide_dead_monsters', 'show_dead_bosses_only'];
     const MODES = { alive: { hide_dead_monsters: '1', show_dead_bosses_only: '0' }, dead: { hide_dead_monsters: '0', show_dead_bosses_only: '1' }, all: { hide_dead_monsters: '0', show_dead_bosses_only: '0' } };
     const get = (n) => { const m = document.cookie.match(new RegExp('(^|;\\s*)' + n + '\\s*=\\s*([^;]+)')); return m ? m[2] : null; };
@@ -1266,6 +1307,7 @@
     return [...byId.values()];
   }
   function entryMatches(e) {
+    if (REALM && e.realm === false) return false;         // "realm": false in addons.json = never runs in a runner tab (page-restructuring / single-account addons)
     if (!pageAllowed(e.id)) return false;                 // the user switched this page off for this addon (Options > Pages)
     if (!e.match) return true;
     const p = root.location.pathname + root.location.search;
@@ -1284,6 +1326,7 @@
     if (inflight.has(e.id)) { queued.set(e.id, e); return Promise.resolve(); }
     inflight.add(e.id);
     const s = rstat(e.id), quiet = !entryMatches(e);
+    if (REALM && quiet) { inflight.delete(e.id); return Promise.resolve(); }   // a runner never refreshes copies it does not run: the main tab does that
     return fetchCode(e).then(async (t) => {
       let ver = e.version || '';
       // The manifest names a newer version but the file came back unchanged: GitHub's CDN copy (up to 5 min old) is the usual reason.
@@ -1429,6 +1472,7 @@
       if (!list[i].early) await ready;
       exec(list[i], code);
     }
+    if (REALM) setTimeout(() => storage.code.release(), 20000);   // after the first background refreshes had their chance: a runner keeps no addon source in memory
   }
 
   function addCustom(url) {
@@ -2324,7 +2368,7 @@
     async function query(name) {
       try {
         const q = await navigator.locks.query();
-        return { held: q.held.filter((x) => x.name === name).length, pending: q.pending.filter((x) => x.name === name).length };
+        return { held: q.held.filter((x) => x.name === rn(name)).length, pending: q.pending.filter((x) => x.name === rn(name)).length };
       } catch (_) { return { held: 0, pending: 0 }; }
     }
     async function elect(name, o = {}) {
@@ -2687,7 +2731,7 @@
     const SIGNIN = '/signin.php', PROBE = '/stats.php';
     const PROBE_TTL = 5000, RETRY_MS = 60000;
     const LEGACY_KEY = 'veyraFarmLogin';
-    const saved = store('auth', { def: {}, key: 'core:auth' });
+    const saved = store('auth', { def: {}, key: rn('core:auth') });
     const sources = [], detectors = [];
     const LOGIN_RE = /id\s*=\s*["']login-container["']/i;
     let signedIn = null, probedAt = 0, probeJob = null, loginJob = null;
@@ -2766,7 +2810,10 @@
         const c = given ? { email: given.email, password: given.password, source: 'given' } : await credentials();
         if (!c || !c.email || !c.password) return fail('no login configured', { unconfigured: true });
         let r;
-        try { r = await net.post(SIGNIN, { email: c.email, password: c.password, submit: 'Sign In' }); }
+        // In a runner (and with no login handed in) sign in the way runner-boot.js signed this tab in at boot: read the login form, fill it, post it
+        // where it says, through this account's jar. A blind POST to /signin.php would skip the form's hidden fields.
+        const viaRealm = !given && REALM && root.__coreRealm && typeof root.__coreRealm.login === 'function';
+        try { r = viaRealm ? ((await root.__coreRealm.login()), { text: '', status: 200 }) : await net.post(SIGNIN, { email: c.email, password: c.password, submit: 'Sign In' }); }
         catch (e) { retryAt = Date.now() + RETRY_MS; return fail('sign-in request failed: ' + ((e && e.message) || e)); }
         let up = false; try { up = await check({ force: true, quiet: true }); } catch (_) { /* */ }
         if (!up) {
@@ -2815,6 +2862,95 @@
 
     return { check, pageState, isSignedOut, ensure, login, register, setCredentials, clearCredentials, importLegacy, addDetector, status };
   })();
+  // A runner tab IS one account, so its login source is fixed: runner-boot.js (which signed this tab in at boot) knows that account's saved login.
+  // Registering it here is what lets a later expiry sign the SAME account back in (without it Core.auth knew no login at all in a runner).
+  if (REALM && root.__coreRealm && typeof root.__coreRealm.credentials === 'function') {
+    auth.register({ id: 'realm', name: 'This runner\'s account', credentials: () => root.__coreRealm.credentials(), configured: () => !!root.__coreRealm.credentials() });
+  }
+
+  /* ------------------------------------------------------------- realm --- */
+  // Core.realm   which account THIS tab is. active: true in a runner tab (opened with ?core_profile=<pid>), pid: that account.
+  //   Core.realm.name(x)        x with the realm suffix (what the browser-wide names became), x itself outside a runner
+  //   Core.realm.url(pid, path) the address that opens pid's runner (a stub page; runner-boot.js loads `path` through that account's own jar)
+  //   Core.realm.bridge()       true when the loader gave this page the Tampermonkey request bridge (a runner needs it)
+  //   Core.realm.probe()        asks the bridge for the login page and reports what came back: { bridge, status, setCookieVisible, headers }
+  //                             setCookieVisible false = this Tampermonkey build hides Set-Cookie from the script, runners cannot sign in by themselves
+  // Core.runners   one small channel (BroadcastChannel 'core-runners', NOT per account) that carries STATUS ONLY between all of the
+  //                user's tabs: which accounts have a tab, what each one is doing. Nothing else ever travels on it.
+  //   Core.runners.publish({ ...fields })   merge fields into this tab's status (e.g. { auto: true, state: 'RUNNING', line: '...' }) and send it
+  //   Core.runners.list()       -> [{ pid, tab, realm, self, age, data }]  tabs heard from in the last 30 s (this tab included once it published)
+  //   Core.runners.get(pid)     -> the freshest entry for that account, preferring its runner tab over a normal tab
+  //   Core.runners.open(pid, { path, force })  open (or re-focus) that account's runner tab; refuses with reason 'live-in-your-tab' when the
+  //                                            tab you are looking at IS that account, because two tabs would both drive it
+  //   Core.runners.close(pid)   ask that account's runner tab to close itself (a tab can only close what it opened)
+  //   Core.on('runners:change', list => ...)
+  const realm = (() => {
+    const origin = () => root.location.origin;
+    const gm = () => (typeof root.__coreGM === 'function' ? root.__coreGM : null);
+    const url = (pid, path) => origin() + '/robots.txt?core_profile=' + encodeURIComponent(pid) + '&core_path=' + encodeURIComponent(path || '/stats.php');
+    async function probe() {
+      const f = gm();
+      if (!f) return { bridge: false, locksPatched: !REALM || !!(root.navigator && root.navigator.locks && root.navigator.locks.__coreRealm) };
+      try {
+        const r = await f({ method: 'GET', url: origin() + '/game_login.php', anonymous: true, redirect: 'manual' });
+        const lines = String(r.headers || '').split(/\r?\n/).filter(Boolean);
+        const names = [...new Set(lines.map((l) => (/^([^\s:;=]+):/.exec(l) || [])[1]).filter(Boolean).map((x) => x.toLowerCase()))];
+        const cookieLike = lines.some((l) => /^set-cookie\s*:/i.test(l) || /^[^\s:;=]+=[^;]*(;|$)/.test(l));
+        return { bridge: true, status: r.status, setCookieVisible: cookieLike, headers: names, locksPatched: !REALM || !!(root.navigator && root.navigator.locks && root.navigator.locks.__coreRealm) };
+      } catch (e) { return { bridge: true, error: String((e && e.message) || e) }; }
+    }
+    return { active: !!REALM, pid: REALM || null, name: rn, url, bridge: () => !!gm(), probe };
+  })();
+
+  const runners = (() => {
+    const TTL = 30000, HEARTBEAT = 10000;
+    let bc = null; try { bc = root.BroadcastChannel ? new root.BroadcastChannel('core-runners') : null; } catch (_) { /* */ }
+    const seen = new Map();                 // tab id -> { tab, pid, realm, at, data }
+    let mine = null;                        // this tab's published fields (null until something publishes)
+    let hb = null;
+    const fresh = (x) => Date.now() - x.at < TTL;
+    const rows = () => [...seen.values()].filter(fresh).map((x) => ({ pid: x.pid, tab: x.tab, realm: x.realm, self: x.tab === TAB, age: Date.now() - x.at, data: x.data }));
+    const changed = () => { try { dispatch('runners:change', rows()); } catch (_) { /* */ } };
+    const msg = (type, extra) => Object.assign({ type, tab: TAB, pid: player.id(), realm: !!REALM, at: Date.now() }, extra);
+    const post = (m) => { try { if (bc) bc.postMessage(m); } catch (_) { /* not cloneable */ } };
+    function announce() { if (mine) { const m = msg('status', { data: mine }); seen.set(TAB, m); post(m); changed(); } }
+    function publish(fields) {
+      mine = Object.assign(mine || {}, fields || {});
+      announce();
+      if (!hb) hb = setInterval(announce, HEARTBEAT);
+      return mine;
+    }
+    if (bc) {
+      bc.onmessage = (e) => {
+        const m = e.data; if (!m || m.tab === TAB) return;
+        if (m.type === 'status') { seen.set(m.tab, m); changed(); }
+        else if (m.type === 'bye') { if (seen.delete(m.tab)) changed(); }
+        else if (m.type === 'hello') announce();                       // a tab just opened: tell it where we are
+        else if (m.type === 'close' && REALM && String(m.pid) === REALM) { try { root.close(); } catch (_) { /* */ } }
+      };
+      post(msg('hello'));
+    }
+    root.addEventListener('pagehide', () => post(msg('bye')));
+    const pick = (pid) => {
+      const mineRows = rows().filter((r) => String(r.pid) === String(pid));
+      return mineRows.sort((a, b) => (b.realm - a.realm) || (a.age - b.age))[0] || null;
+    };
+    function open(pid, o = {}) {
+      pid = String(pid);
+      const live = rows().find((r) => !r.realm && String(r.pid) === pid);
+      if (!o.force && (live || (!REALM && player.id() === pid))) return { ok: false, reason: 'live-in-your-tab' };
+      const name = 'core-runner-' + pid;
+      let w = null;
+      try { w = root.open('', name); } catch (_) { /* popup blocked */ }
+      if (!w) return { ok: false, reason: 'popup-blocked' };
+      let blank = true; try { blank = w.location.href === 'about:blank'; } catch (_) { blank = false; }
+      if (blank) w.location.href = realm.url(pid, o.path);
+      else { try { w.focus(); } catch (_) { /* */ } }
+      return { ok: true, fresh: blank };
+    }
+    const close = (pid) => { post(msg('close', { pid: String(pid) })); };
+    return { publish, list: rows, get: pick, open, close, ttl: TTL };
+  })();
 
   /* ================================================== coordination (API 6) === */
   // Core.model: one parsed, versioned copy of each page/resource, shared by every addon and every tab.
@@ -2841,7 +2977,7 @@
       const own = new Map();        // href -> count of fetches the model itself has in flight (harvest skips those)
       const watchers = new Map();   // id | '*' -> Set(cb)
       const rules = [];             // { re, ids, body } : "a POST to re makes ids stale"
-      const bc = root.BroadcastChannel ? new root.BroadcastChannel('core-model') : null;
+      const bc = root.BroadcastChannel ? new root.BroadcastChannel(rn('core-model')) : null;
       const DEF = { maxAge: 5 * 60e3, hardMaxAge: 30 * 60e3, scope: 'player', domain: 'loadout' };
 
       const split = (id) => { const i = id.indexOf(':'); return i < 0 ? [id, ''] : [id.slice(0, i), id.slice(i + 1)]; };
@@ -3900,10 +4036,10 @@
 
   /* ------------------------------------------------------------ export --- */
   const Core = {
-    __isCore: true, apiLevel: API, version: '3.22.2', debug: false, tabId: TAB,
+    __isCore: true, apiLevel: API, version: '3.23.1', debug: false, tabId: TAB,
     esc, sleep, debounce, fmt, int, compact, parseNum, parseJson,
     on, off, once, emit,
-    state, store, storage, player,
+    state, store, storage, player, realm, runners,
     net, pages, dom, cookies, ui, me, clock, csrf, lock, keepAlive, tab, potions, auth,
     model: coord.model, tx: coord.tx,
     module: module_, use, get, status,
