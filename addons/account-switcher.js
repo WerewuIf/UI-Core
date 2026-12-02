@@ -1,4 +1,4 @@
-/* Account Switcher — Core addon (rewrite of the standalone "Account Switcher Drawer" userscript).
+/* Account Switcher 1.3.0 — Core addon (rewrite of the standalone "Account Switcher Drawer" userscript).
  * Loaded by core.user.js; `Core` is in scope. No @require / header needed.
  * Floating 👥 button + panel (Core.float). Save accounts (alias, username/email, password) and switch with one click:
  * the addon signs out and signs in with background requests, then reloads the page. No DOM patching.
@@ -8,6 +8,8 @@
  *   (or by ticking "I'm signed in as this account" when adding one).
  * - The Add dialog detects the player you are signed in as right now (Core.player.info: name, level, profile picture),
  *   fills in the alias, and keeps whatever you typed if you cancel (in memory only, until the page reloads).
+ * - Runner tab (1.3.0): a card of another account also offers "Run in a runner tab": that account runs in its OWN tab at the same time (own cookie
+ *   jar, own Auto switch), signed in with the login saved here. This addon is not loaded in a runner (one account per tab): it lives in your tab.
  * - The login and logout pages are read at switch time (their forms, csrf_token included); CFG below only lists where they live.
  *
  * SECURITY: passwords are stored in plain text in this browser's localStorage, the same storage the game's own
@@ -104,6 +106,14 @@ Core.ui.css(ID, `
   .as-go{ display:inline-block; color:#8fa0ff; transition:transform .15s ease, color .15s ease; }
   .as-card:hover .as-go{ transform:translateX(3px); color:#b7c3ff; }
   .as-live{ color:#8ee6a8; }
+  .as-run{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; font:700 11.5px Arial,sans-serif; color:#9caad0; }
+  .as-rdot{ width:8px; height:8px; border-radius:50%; flex:0 0 auto; background:transparent; border:2px solid #6e7a9c; }
+  .as-rdot.on{ background:#33b57f; border-color:#33b57f; box-shadow:0 0 0 3px rgba(51,181,127,.2); }
+  .as-rb{ background:#0d1322; border:1px solid #27324f; color:#cfd8f7; font:700 11.5px Arial,sans-serif; padding:4px 10px; border-radius:999px; cursor:pointer; }
+  .as-rb:hover{ border-color:#3b4a73; }
+  .as-rb.danger{ color:#ff9aa6; }
+  .as-auto{ display:inline-flex; align-items:center; gap:6px; margin-left:auto; cursor:pointer; }
+  .as-auto input{ accent-color:#4b6dd0; }
 
   .as-form{ display:flex; flex-direction:column; gap:14px; }
   .as-form-head{ display:flex; align-items:center; gap:14px; }
@@ -402,6 +412,31 @@ function openIO() {
   m.open();
 }
 
+/* ----------------------------------------------------------------- runners --- */
+// A runner is the account's own tab (Core.runners / Core.realm). Its Auto switch is the Automator's run flag in THAT account's store: its runner
+// follows the flag by itself. Needs the account's player id (learned after a switch, or ticked when adding): the runner's URL carries it.
+const runnerOf = (acc) => { try { const e = acc.pid && Core.runners ? Core.runners.get(acc.pid) : null; return e && e.realm ? e : null; } catch (_) { return null; } };
+const autoOf = (acc, e) => { try { const d = e && e.data && e.data.automator; if (d) return !!d.auto; return !!((Core.store.at(acc.pid, 'automator-state', { def: {} }).get() || {}).run); } catch (_) { return false; } };
+const why = (res, acc) => (res && res.reason === 'popup-blocked' ? 'Your browser blocked the new tab. Allow pop-ups for this site and try again.' : res && res.reason === 'live-in-your-tab' ? acc.alias + ' is already open in another normal tab of yours.' : 'Could not open ' + acc.alias + '\'s runner tab.');
+function runnerRow(acc) {
+  if (!Core.runners || !Core.realm || isActive(acc)) return null;
+  const stopper = (e) => e.stopPropagation();
+  if (!acc.pid) return h('div', { class: 'as-run', onclick: stopper }, h('span', { class: 'as-rdot' }), 'Runner tab: switch to this account once first, so its player id is known');
+  const e = runnerOf(acc), up = !!e, auto = autoOf(acc, e);
+  const openIt = (ev) => { ev.stopPropagation(); const res = Core.runners.open(acc.pid, { path: '/stats.php' }); if (!res || res.ok === false) Core.ui.toast(why(res, acc), false, 5000); };
+  return h('div', { class: 'as-run', onclick: stopper, 'data-pid': acc.pid },
+    h('span', { class: 'as-rdot' + (up ? ' on' : '') }), up ? 'Runner open' : 'No runner tab',
+    up ? h('button', { class: 'as-rb', type: 'button', onclick: openIt }, 'Show') : h('button', { class: 'as-rb', type: 'button', onclick: openIt }, 'Run in a runner tab'),
+    up ? h('button', { class: 'as-rb danger', type: 'button', onclick: (ev) => { ev.stopPropagation(); Core.runners.close(acc.pid); } }, 'Close') : null,
+    h('label', { class: 'as-auto', title: up ? 'The Automator of this account attacks on its own' : 'Switching Auto on opens a runner tab for this account', onclick: stopper },
+      h('input', { type: 'checkbox', checked: auto ? true : null, onclick: stopper, onchange: (ev) => {
+        const on = ev.target.checked;
+        Core.store.at(acc.pid, 'automator-state', { def: {} }).update((st) => { st.run = on; });
+        if (on && !runnerOf(acc)) { const res = Core.runners.open(acc.pid, { path: '/stats.php' }); if (!res || res.ok === false) Core.ui.toast(why(res, acc), false, 5000); }
+        Core.float.refresh(ID);
+      } }), 'Auto'));
+}
+
 /* ----------------------------------------------------------------- panel --- */
 function accountCard(acc) {
   const active = isActive(acc);
@@ -418,7 +453,8 @@ function accountCard(acc) {
     h('div', { class: 'as-card-top' }, avatar(acc), more),
     h('div', { class: 'as-card-text' }, h('div', { class: 'as-alias' }, acc.alias), h('div', { class: 'as-user' }, acc.username)),
     h('div', { class: 'as-card-foot' }, active ? h('span', { class: 'as-live' }, '● Active') : h('span', { class: 'as-go' }, 'Switch →'),
-      acc.level ? h('span', { class: 'as-lv' }, 'LV ' + acc.level) : null));
+      acc.level ? h('span', { class: 'as-lv' }, 'LV ' + acc.level) : null),
+    runnerRow(acc));
   if (!active) {
     const pick = () => openSwitch(acc);
     card.addEventListener('click', pick);
@@ -459,3 +495,8 @@ Core.float.add({
 
 // Any change (this tab or another) redraws the panel if it is open.
 db.watch(() => Core.float.refresh(ID));
+// A runner opening, closing or switching Auto redraws it too (only when something the cards show changed: runners announce themselves every 10 s).
+let runSig = '';
+const sigNow = () => { try { return db.get().accounts.map((a) => { const e = runnerOf(a); return a.pid + ':' + (e ? 1 : 0) + ':' + (a.pid && !isActive(a) ? (autoOf(a, e) ? 1 : 0) : '-'); }).join('|'); } catch (_) { return ''; } };
+runSig = sigNow();
+if (typeof Core.on === 'function') Core.on('runners:change', () => { const n = sigNow(); if (n !== runSig) { runSig = n; Core.float.refresh(ID); } });
