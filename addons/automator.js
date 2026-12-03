@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.2',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.3',
   // Offered to other addons through Core capabilities (guides/REFERENCE.md §9, "Capabilities"):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.19.2';
+const ID = 'automator', VERSION = '1.19.3';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -287,13 +287,16 @@ const Accts = (() => {
     // The per-account run flag is authoritative. The runner's BroadcastChannel heartbeat can be a few seconds old.
     let auto = self ? !!Run.wanted() : !!(d && d.auto);
     if (!self) { try { auto = !!((Core.store.at(pid, ID + '-state', { def: {} }).get() || {}).run); } catch (_) { /* keep the last published value */ } }
-    let framePending = false;
-    if (!self) { try { framePending = !!document.getElementById('core-runner-' + pid); } catch (_) { /* */ } }
+    let framePending = false, frameAge = 0;
+    // Runner iframes are hosted by the original page, even when this panel is inside a viewed account.
+    // Inspect that host document so every account view sees the same pending-frame age.
+    if (!self) { try { const hostDoc = window.top && window.top.document ? window.top.document : document; const f = hostDoc.getElementById('core-runner-' + pid); framePending = !!f; frameAge = f ? Math.max(0, Date.now() - (Number(f.dataset.coreRunnerStartedAt) || Date.now())) : 0; } catch (_) { /* */ } }
     let line = d && d.line || '';
     if (!self && !line) { try { const rows = Core.store.at(pid, ID + '-log', { def: [] }).get() || []; const l = rows[rows.length - 1]; if (l) line = String(l.m).slice(0, 140); } catch (_) { /* */ } }
     const b = self ? bossNow() : d && d.boss ? { name: d.boss, pct: Number(d.pct) || 0 } : null;
     let sess = d ? String(d.sess || '') : ''; if (self) { try { sess = String(Guard.info().faulted || ''); } catch (_) { sess = ''; } }
-    return { pid, name, self, open: !!e, runner: !!(e && e.realm), frame: !!(e && e.frame) || framePending, framePending, state: self ? Status.get() : d ? d.state : '', auto, line, boss: b ? b.name : '', pct: b ? b.pct : 0, sess };
+    const coreReady = !!(e && e.data && e.data.core && e.data.core.ready);
+    return { pid, name, self, open: !!e, coreReady, runner: !!(e && e.realm), frame: !!(e && e.frame) || framePending, framePending, frameAge, state: self ? Status.get() : d ? d.state : '', auto, line, boss: b ? b.name : '', pct: b ? b.pct : 0, sess };
   }
   function setAuto(pid, on) {
     Core.store.at(pid, ID + '-state', { def: {} }).update((st) => { st.run = !!on; });
@@ -6517,16 +6520,18 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     const pct = known && max > 0 ? Math.min(100, cur / max * 100) : 0;
     return h('div', { class: 'ma-meter ' + cls }, h('div', { class: 'ma-meter-top' }, h('span', {}, label), h('b', {}, known ? (txt || `${fmtNum(cur)} / ${fmtNum(max)}`) : '—')), h('div', { class: 'ma-bar' }, h('i', { style: { width: pct.toFixed(1) + '%' } })));
   };
-  /* ---- account dropdown (top of the panel). Another account runs in a hidden frame INSIDE this tab (Core.runners.open: no browser tab is opened); picking it here starts that
-   * frame when it is not running and says so. Its status (state, boss, last line) is on the Accounts card. ---- */
+  /* ---- account dropdown (top of the panel). Selecting any account switches the visible account page;
+   * the selected runner's own Automator panel and settings become active. Auto remains a separate switch. ---- */
   const UIM = { menu: false, note: '', t: 0 };
-  const noteFor = (res, pid) => (res && res.ok !== false ? '' : res && res.reason === 'frame-failed' ? 'Could not start ' + Accts.nameOf(pid) + ' inside this tab.' : res && res.reason === 'live-in-your-tab' ? Accts.nameOf(pid) + ' is already open in another normal tab of yours: switch to that tab.' : 'Could not open ' + Accts.nameOf(pid) + '.');
+  const noteFor = (res, pid) => (res && res.ok !== false ? '' : res && res.reason === 'frame-failed' ? 'Could not start ' + Accts.nameOf(pid) + ' inside this tab.' : res && res.reason === 'live-in-your-tab' ? Accts.nameOf(pid) + ' is already open in another normal tab of yours: switch to that tab.' : res && res.reason === 'view-unavailable' ? 'Account view switching is unavailable on this page.' : 'Could not open ' + Accts.nameOf(pid) + '.');
   function say(msg) { UIM.note = msg; clearTimeout(UIM.t); if (msg) UIM.t = setTimeout(() => { UIM.note = ''; draw(); }, 7000); }
   function openAcct(pid) { let res = null; try { res = Accts.openRunner(pid); } catch (_) { res = { ok: false, reason: 'error' }; } UIM.menu = false; say(noteFor(res || { ok: false }, pid)); draw(); }
+  function viewAcct(pid) { let res = null; try { res = Core.runners && Core.runners.view ? Core.runners.view(pid, { path: '/stats.php', name: Accts.nameOf(pid), addon: ID }) : { ok: false, reason: 'view-unavailable' }; } catch (_) { res = { ok: false, reason: 'error' }; } UIM.menu = false; if (!res || res.ok === false) say(noteFor(res || { ok: false }, pid)); else say(''); draw(); }
   const accDot = (r) => (r.self ? (Run.wanted() ? 'running' : '') : !r.open ? (r.auto || r.framePending ? 'waiting' : 'none') : /FIGHT|RUN|DUEL|SCAN|GRAVE|SWITCH|PLAN|FARM/.test(r.state || '') ? 'running' : r.auto ? 'waiting' : '');
   // one short status line per account (the dropdown and the Accounts card share it)
   function acctLine(r) {
-    if (!r.self && !r.open) return r.framePending ? 'Starting…' : r.auto ? 'Auto on · starting runner' : 'Not running';
+    if (!r.self && !r.open) return r.framePending ? (r.frameAge > 15000 ? 'Runner not reporting · click to inspect' : 'Starting…') : r.auto ? 'Auto on · starting runner' : 'Not running';
+    if (!r.self && r.open && r.coreReady && !r.state && !r.boss && !r.line && !r.sess) return r.auto ? 'Runner online · waiting for Automator' : 'Runner online · Auto off';
     if (r.sess === 'signedout') return 'Signed out · resumes by itself';
     if (r.sess) return 'Paused · ' + r.sess;
     if (r.boss) return 'Attacking ' + r.boss + ' · ' + r.pct + '%';
@@ -6537,8 +6542,8 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     if (rows.length < 2) return null;
     const me = rows.find((r) => r.self) || rows[0];
     return h('div', { class: 'ma-acc' },
-      h('button', { type: 'button', class: 'ma-acc-trig', title: 'Another account runs in a hidden frame inside this tab', onclick: () => { UIM.menu = !UIM.menu; draw(); } }, h('i', { class: 'ma-dot ' + accDot(me) }), 'as ' + me.name, h('span', {}, UIM.menu ? '▴' : '▾')),
-      UIM.menu ? h('div', { class: 'ma-acc-menu' }, rows.map((r) => h('button', { type: 'button', class: 'ma-acc-it' + (r.self ? ' self' : ''), 'data-pid': r.pid, onclick: () => { if (r.self) { UIM.menu = false; draw(); } else openAcct(r.pid); } },
+      h('button', { type: 'button', class: 'ma-acc-trig', title: 'Switch the Automator view to another account', onclick: () => { UIM.menu = !UIM.menu; draw(); } }, h('i', { class: 'ma-dot ' + accDot(me) }), 'as ' + me.name, h('span', {}, UIM.menu ? '▴' : '▾')),
+      UIM.menu ? h('div', { class: 'ma-acc-menu' }, rows.map((r) => h('button', { type: 'button', class: 'ma-acc-it' + (r.self ? ' self' : ''), 'data-pid': r.pid, onclick: () => { if (r.self) { UIM.menu = false; draw(); } else viewAcct(r.pid); } },
         h('i', { class: 'ma-dot ' + accDot(r) }), h('span', { class: 'ma-acc-t' }, h('b', {}, r.name), h('small', {}, acctLine(r))), r.self ? h('i', { class: 'ma-tag' }, 'viewing') : null))) : null,
       UIM.note ? h('div', { class: 'ma-alert info ma-acc-note' }, UIM.note) : null);
   }
@@ -6585,15 +6590,15 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   }
 
   /* Overview: one row per account (this one included): dot, name, tags, what it is doing (the boss and how far it is), a small bar, the Auto switch.
-   * Clicking another account's row starts its runner inside this tab. Hidden when there is only this account and no runner. */
+   * Clicking another account's row brings its isolated runner page and its own Automator panel into view; Auto remains a separate switch. */
   function accountsCard() {
     let rows = []; try { rows = Accts.list(); } catch (_) { return null; }
     if (rows.length < 2 && !rows.some((r) => r.runner)) return null;
     const on = rows.filter((r) => r.auto).length;
     const sum = h('span', { class: 'ma-acc-sum' }, rows.map((r) => h('i', { class: 'ma-dot ' + accDot(r) })), h('span', {}, `${on} of ${rows.length} auto on`));
-    const tags = (r) => [r.self ? h('i', { class: 'ma-tag me' }, 'this tab') : r.open ? h('i', { class: 'ma-tag' }, r.frame ? 'in this tab' : r.runner ? 'runner tab' : 'open tab') : null, r.self ? h('i', { class: 'ma-tag' }, 'viewing') : null];
+    const tags = (r) => [r.self ? h('i', { class: 'ma-tag me' }, 'this tab') : r.open ? h('i', { class: 'ma-tag' }, r.runner ? 'in this tab' : 'open tab') : null, r.self ? h('i', { class: 'ma-tag' }, 'viewing') : null];
     return fold('ov:accounts', true, ['👥 Accounts'], () => [
-      ...rows.map((r) => h('div', { class: 'ma-q ma-ar' + (r.self ? ' self' : ''), 'data-pid': r.pid, title: r.self ? null : 'Start ' + r.name + ' (runs inside this tab)', onclick: r.self ? null : () => openAcct(r.pid) },
+      ...rows.map((r) => h('div', { class: 'ma-q ma-ar' + (r.self ? ' self' : ''), 'data-pid': r.pid, title: r.self ? null : 'View as ' + r.name, onclick: r.self ? null : () => viewAcct(r.pid) },
         h('span', { class: 'ma-ico' }, h('i', { class: 'ma-dot ' + accDot(r) })),
         h('div', { class: 'ma-q-n' }, h('b', {}, r.name, ...tags(r)), h('small', { title: r.line || null }, acctLine(r))),
         h('span', { class: 'ma-ar-bar' }, h('div', { class: 'ma-bar' + (r.boss && r.pct >= 100 ? ' done' : '') }, h('i', { style: { width: (r.boss ? Math.max(0, Math.min(100, r.pct)) : 0) + '%' } }))),
@@ -7693,6 +7698,8 @@ Kernel.register({ id: 'bosses', name: 'Wave bosses', icon: '🌊' });
 })();
 LootData.apply();
 Panel.register();
+// `__automatorLoaded` prevents duplicate execution; readiness is set only after the floating panel exists.
+window.__automatorReady = VERSION;
 Duels.bootPage().catch((e) => log('❌ duel page: ' + e.message, 'err'));
 Tab.join().catch((e) => log('❌ tab leadership: ' + e.message, 'err'));
 
