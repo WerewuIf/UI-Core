@@ -121,6 +121,8 @@
       const h = {};
       headers.forEach((v, k) => { h[k] = v; });
       if (enc.type && !headers.has('content-type')) h['content-type'] = enc.type;
+      if (!h.accept) h.accept = method === 'GET' ? 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8' : '*/*';
+      if (!h['accept-language']) h['accept-language'] = ((root.navigator && root.navigator.languages && root.navigator.languages.length ? root.navigator.languages : [(root.navigator && root.navigator.language) || 'en-US']).join(',')).slice(0, 80);
       if (creds !== 'omit') { const c = jar.header(); if (c) h.cookie = c; }
       if (!h.referer) h.referer = loc.origin + loc.pathname + loc.search.replace(/[?&]core_profile=[^&]*/, '').replace(/^&/, '?');
       if (method !== 'GET' && method !== 'HEAD' && !h.origin) h.origin = ORIGIN;
@@ -220,7 +222,7 @@
     let why = '';
     for (const u of ['/game_login.php', '/signin.php']) {
       let page; try { page = await jarFetch(u); } catch (_) { continue; }
-      if (!page.ok) continue;
+      if (!page.ok) { why = why || ('HTTP ' + page.status + ' for ' + u); continue; }
       const doc = new DOMParser().parseFromString(await page.text(), 'text/html');
       const pw = doc.querySelector('input[type="password"], input[name="password"]');
       const form = pw && pw.closest('form'); if (!form) continue;
@@ -533,19 +535,32 @@
   }
 
   /* ------------------------------------------------------------------ boot --- */
-  async function fetchPage(path) {
-    const res = await jarFetch(path);
-    if (!res.ok) throw new Error('HTTP ' + res.status + ' for ' + path);
-    return res.text();
+  async function pageOnce(path) {
+    const res = await jarFetch(path), text = await res.text().catch(() => '');
+    return { ok: res.ok, status: res.status, text, res };
+  }
+  function whyNot(r, path) {                    // what the site answered, so a refusal can be told apart (firewall / Cloudflare check / bad session)
+    const h = r.res.headers, bits = ['HTTP ' + r.status + ' for ' + path];
+    if (h.get('cf-mitigated')) bits.push('Cloudflare: ' + h.get('cf-mitigated'));
+    else if (/just a moment|cf-chl|attention required|enable javascript and cookies/i.test(r.text)) bits.push('a Cloudflare check page');
+    else if (h.get('server')) bits.push('server ' + h.get('server'));
+    const t = r.text.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (t) bits.push('"' + t + '"');
+    return bits.join(' · ');
   }
   async function boot() {
     installShims();
-    let html = await fetchPage(START_PATH), signedInBy = 'session';
-    if (isLoginPage(html)) {
+    let r = await pageOnce(START_PATH), signedInBy = 'session';
+    if (isLoginPage(r.text) || r.status === 401 || r.status === 403) {
+      const wall = r.res.headers.get('cf-mitigated') || /just a moment|cf-chl|attention required/i.test(r.text);
+      if (wall && !isLoginPage(r.text)) throw new Error(whyNot(r, START_PATH) + ' (the site wants a browser check that a runner cannot pass)');
+      if (!isLoginPage(r.text)) jar.clear();                                // the saved session is not accepted any more: start from a clean jar
       signedInBy = await login();
-      html = await fetchPage(START_PATH);
-      if (isLoginPage(html)) throw new Error('signed in, but the site still shows the login form for ' + START_PATH);
+      r = await pageOnce(START_PATH);
+      if (isLoginPage(r.text)) throw new Error('signed in, but the site still shows the login form for ' + START_PATH);
     }
+    if (!r.ok) throw new Error(whyNot(r, START_PATH));
+    let html = r.text;
     const target = gameLink(START_PATH) || new URL('/stats.php', ORIGIN);
     html = await sanitizePage(html, target.href);                           // nothing is requested natively while the page parses
     document.open('text/html', 'replace'); document.write(html); document.close();
