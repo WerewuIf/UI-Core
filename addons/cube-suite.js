@@ -23,7 +23,12 @@
  * v3.4.2: Fast Run now parses PvP match cards while a node is on cooldown, so a fully cleared dungeon is detected and the mode
  * switches back to Normal automatically (before, a cooled-down node never got allCleared and the reset never fired).
  * ========================================================================== */
-/* v3.9.1: the Shadow army popup reads "Cube opening" then +5 min, +10 min ... per match; a PvE scan still running when the Cube changed no longer writes its old node / mob state into the new Cube (it is dropped and the next tick rescans).
+/* v3.10.0: the Crucible page changed. Its STATE now carries instance_closed, per-node pvp_encounter_id / army_encounter_id / state_meta / monsters_left and the nodes are entered through
+ * guild_dungeon_cube_action.php (enter_node, answers with a redirect). (1) The PvE and Shadow army node lists are READ from STATE (type pve / boss with a linked location, type army)
+ * instead of fixed ids, so a Cube with another layout is followed; PvP stays 7/8 + Tyrant 9 and logs a warning when STATE disagrees. (2) A closed Cube is only read through its PvE nodes
+ * (the game no longer shows PvP / Shadow army fights of a closed dungeon): no PvP / SA scans, no joins, no 8 s retry loop. (3) When a PvP / SA / PvE node page cannot be read (HTTP error or a bounce
+ * back to the Cube page) the node is entered once through enter_node (at most once a minute per node) and the redirect it answers with is fetched instead; the server's reply is written to the log.
+ * v3.9.1: the Shadow army popup reads "Cube opening" then +5 min, +10 min ... per match; a PvE scan still running when the Cube changed no longer writes its old node / mob state into the new Cube (it is dropped and the next tick rescans).
  * v3.9.0: PvP is FFA from the start of every Cube (join cap 40 from the first scan, no capped phase and no 4 PM step), and the nine Shadow army scheduled nukes are due
  * every 5 minutes counted from the Cube's OPENING instead of at fixed server times: match n is due n x 5 min after the Cube first shows on the dungeon list (+5 ... +45),
  * each one still waiting for the previous match on its node. The game page gives no opening time, so it is the first sighting of the Cube id (stored per Cube, never moved;
@@ -77,7 +82,7 @@
  * v3.5.4: new capability cube.master.set(bool) so the Automator can switch Cube Suite's automation on / off (status().master already reported it, nothing could set it).
  * NOTE: addons.json must NOT give cube-suite a "match": this is a service that runs on any page. With a match Core skips it everywhere else and no cube.* capability exists there. */
 Core.module({
-  id: 'cube-suite', name: 'Cube Suite', icon: '🧊', version: '3.9.2',
+  id: 'cube-suite', name: 'Cube Suite', icon: '🧊', version: '3.10.0',
   provides: (api) => api && api.status ? {
     'cube.status':         { fn: api.status,    doc: 'what Cube Suite is doing (shared across tabs)', returns: '{ ok, mode, master, background, follow, running, instanceId, cleared, fastTargets }' },
     'cube.mode.set':       { fn: api.setMode,   doc: "switch Fast Run / Normal", args: "'fast' | 'normal'" },
@@ -917,7 +922,7 @@ Core.module({
     nodeUrl.searchParams.set('source',      SA_SOURCE);
     nodeUrl.searchParams.set('instance_id', instanceId);
     nodeUrl.searchParams.set('node_id',     String(nodeId));
-    const { ok, text } = await fetchText(nodeUrl.href);
+    const { ok, text } = await fetchNodeText(nodeUrl.href, instanceId, nodeId, 'sa');
     if (!ok) { saMarkNukeStopped(nodeId); return 'error'; }
     const t = saParseServerTime(text);
     if (t) saSetServerTime(t);
@@ -1274,12 +1279,75 @@ Core.module({
     const _cst = saParseServerTime(text);
     if (_cst) saSetServerTime(_cst);
     const state = parseCubeStateFromHtml(text);
-    if (state) cubeStateCache = { data: state, forInstance: String(instanceId), at: now };
+    if (state) { cubeStateCache = { data: state, forInstance: String(instanceId), at: now }; try { cubeSyncLayout(state); } catch (e) { pveWarn('Layout sync failed: ' + e.message); } }
     return state;
+  }
+
+  // ---- v3.10.0: what the new Crucible page tells us (STATE.instance_closed, node types, linked locations) ----
+  const CUBE_ACTION_URL = 'https://demonicscans.org/guild_dungeon_cube_action.php';
+  const cubeIsClosed = () => cubeStateCache?.data?.instance_closed === true;
+  const cubeNodeById = nodeId => (cubeStateCache?.data?.nodes || []).find(n => Number(n.id) === Number(nodeId)) || null;
+  let cubeLayoutSig = '', cubeClosedLogged = '';
+  function cubeSyncLayout(state) {
+    const nodes = Array.isArray(state?.nodes) ? state.nodes : [];
+    if (!nodes.length) return;
+    const pve = nodes.filter(n => (n.type === 'pve' || n.type === 'boss') && Number(n.linked_location_id) > 0).sort((a, b) => Number(a.id) - Number(b.id));
+    const army = nodes.filter(n => n.type === 'army').sort((a, b) => Number(a.id) - Number(b.id));
+    const pvp = nodes.filter(n => n.type === 'pvp').map(n => Number(n.id)).sort((a, b) => a - b);
+    const sig = JSON.stringify([pve.map(n => [n.id, n.linked_location_id]), army.map(n => n.id), pvp]);
+    if (sig === cubeLayoutSig) return;
+    const first = !cubeLayoutSig; cubeLayoutSig = sig;
+    const setList = (arr, ids) => { if (ids.length && (arr.length !== ids.length || arr.some((v, i) => v !== ids[i]))) { arr.length = 0; ids.forEach(v => arr.push(v)); return true; } return false; };
+    let changed = false;
+    if (pve.length) {
+      changed = setList(PVE_TARGET_NODES, pve.map(n => Number(n.id))) || changed;
+      for (const k of Object.keys(PVE_NODE_TO_LOCATION)) delete PVE_NODE_TO_LOCATION[k];
+      for (const k of Object.keys(PVE_NODE_LABELS)) delete PVE_NODE_LABELS[k];
+      pve.forEach(n => { PVE_NODE_TO_LOCATION[Number(n.id)] = Number(n.linked_location_id); PVE_NODE_LABELS[Number(n.id)] = String(n.name || ('Node ' + n.id)); pveCollapsedNodes.add(Number(n.id)); });
+    }
+    if (army.length) changed = setList(SA_TARGET_NODES, army.map(n => Number(n.id))) || changed;
+    const want = [...PVP_NODE_PRIORITY, PVP_TYRANT_NODE_ID].sort((a, b) => a - b);
+    if (pvp.length && (pvp.length !== want.length || pvp.some((v, i) => v !== want[i]))) pvpWarn(`STATE lists PvP nodes [${pvp.join(', ')}] but this script handles [${want.join(', ')}] - PvP may not cover the whole Cube`);
+    if (changed || first) addLog('sys', 'info', `Cube layout read from the page: PvE [${PVE_TARGET_NODES.join(', ')}], Shadow army [${SA_TARGET_NODES.join(', ')}], PvP [${pvp.join(', ')}]`);
+  }
+  const cubeEnterAt = {};
+  async function cubeEnterNode(instanceId, nodeId, kind) {        // the page's own way into a node: POST enter_node, the answer carries the page to open
+    const key = kind + ':' + nodeId, now = Date.now();
+    if (cubeIsClosed() || now - (cubeEnterAt[key] || 0) < 60_000) return null;
+    const node = cubeNodeById(nodeId);
+    if (node && (node.status === 'hidden' || node.status === 'locked')) return null;
+    cubeEnterAt[key] = now;
+    const fd = new FormData();
+    fd.append('action', 'enter_node'); fd.append('instance_id', String(instanceId)); fd.append('node_id', String(nodeId)); fd.append('face_key', String(node?.face_key || ''));
+    const r = await fetchJson(CUBE_ACTION_URL, { method: 'POST', body: fd });
+    const d = r.data;
+    addLog('sys', d && d.ok ? 'info' : 'warn', `Node ${nodeId} (${kind}): enter_node -> HTTP ${r.status}${d ? ' ' + (d.ok ? 'ok' : 'refused') : ' (no JSON)'}${d && d.message ? ': ' + String(d.message).slice(0, 160) : ''}${d && d.redirect ? ' -> ' + String(d.redirect).slice(0, 120) : ''}`);
+    if (d && d.state) { cubeStateCache = { data: d.state, forInstance: String(instanceId), at: Date.now() }; }
+    return d && d.ok && d.redirect ? new URL(String(d.redirect), location.origin).href : null;
+  }
+  async function fetchNodeText(url, instanceId, nodeId, kind) {     // same as fetchNodeDoc, for the Shadow army pages that are parsed from text
+    const r = await fetchText(url);
+    const bounced = !!(r.res && r.res.redirected && /guild_dungeon_cube\.php/.test(r.res.url || '') && !/pvp_style_node|army_enter|location/.test(r.res.url || ''));
+    if (r.ok && r.text && !bounced) return { ok: true, text: r.text };
+    const to = await cubeEnterNode(instanceId, nodeId, kind);
+    if (!to) return { ok: false, text: '' };
+    const r2 = await fetchText(to);
+    return { ok: !!(r2.ok && r2.text), text: r2.text || '' };
+  }
+  // a node page, read directly; when that cannot be done the node is entered the way the page does it and the page it answers with is read instead
+  async function fetchNodeDoc(url, label, instanceId, nodeId, kind) {
+    const r = await fetchText(url);
+    const bounced = !!(r.res && r.res.redirected && /guild_dungeon_cube\.php/.test(r.res.url || '') && !/pvp_style_node|army_enter|location/.test(r.res.url || ''));
+    if (r.ok && r.text && !bounced) return new DOMParser().parseFromString(r.text, 'text/html');
+    const to = await cubeEnterNode(instanceId, nodeId, kind);
+    if (!to) return null;
+    const r2 = await fetchText(to);
+    return r2.ok && r2.text ? new DOMParser().parseFromString(r2.text, 'text/html') : null;
   }
 
   async function pvpGetAvailableNodes(instanceId) {
     const cubeState = await getCubeState(instanceId);
+    if (cubeIsClosed()) return new Set();                      // v3.10.0: a closed Cube shows no PvP fights any more
 
     if (!cubeState?.nodes?.length) {
       pvpWarn('Could not read cube STATE nodes; defaulting node 7');
@@ -1293,8 +1361,8 @@ Core.module({
       available.add(Number(node.id));
     }
 
-    if (!available.size) {
-      pvpWarn(`No revealed PvP nodes in STATE (${cubeState.nodes.length} total); defaulting node 7`);
+    if (!available.size && !cubeState.nodes.some(n => n.type === 'pvp')) {
+      pvpWarn(`No PvP nodes in STATE (${cubeState.nodes.length} total); defaulting node 7`);
       available.add(7);
     }
     pvpLog(`Available PvP nodes: [${[...available].join(', ')}]`);
@@ -1857,7 +1925,7 @@ Core.module({
         nodeUrl.searchParams.set('source',      PVP_SOURCE);
         nodeUrl.searchParams.set('instance_id', instanceId);
         nodeUrl.searchParams.set('node_id',     String(nodeId));
-        const doc = await fetchDoc(nodeUrl.href, `node ${nodeId}`);
+        const doc = await fetchNodeDoc(nodeUrl.href, `node ${nodeId}`, instanceId, nodeId, 'pvp');
         if (!doc) continue;
         const inNodeCooldown = pvpHasCooldown(doc);
         if (inNodeCooldown) pvpSetCooldown(nodeId, pvpExtractCooldownTimer(doc));
@@ -1987,7 +2055,7 @@ Core.module({
         nodeUrl.searchParams.set('source',      PVP_SOURCE);
         nodeUrl.searchParams.set('instance_id', instanceId);
         nodeUrl.searchParams.set('node_id',     String(nodeId));
-        const doc = await fetchDoc(nodeUrl.href, `fast run node ${nodeId}`);
+        const doc = await fetchNodeDoc(nodeUrl.href, `fast run node ${nodeId}`, instanceId, nodeId, 'pvp');
         if (!doc) continue;
         if (pvpHasCooldown(doc)) {
           pvpSetCooldown(nodeId, pvpExtractCooldownTimer(doc));
@@ -2084,7 +2152,7 @@ Core.module({
         nodeUrl.searchParams.set('source',      PVP_SOURCE);
         nodeUrl.searchParams.set('instance_id', instanceId);
         nodeUrl.searchParams.set('node_id',     String(nodeId));
-        const doc = await fetchDoc(nodeUrl.href, `leader node ${nodeId}`);
+        const doc = await fetchNodeDoc(nodeUrl.href, `leader node ${nodeId}`, instanceId, nodeId, 'pvp');
         if (!doc) continue;
         const matches = pvpParseMatchCards(doc, '', instanceId, nodeId);
         for (const match of matches) {
@@ -2146,7 +2214,7 @@ Core.module({
     nodeUrl.searchParams.set('source',      PVP_SOURCE);
     nodeUrl.searchParams.set('instance_id', instanceId);
     nodeUrl.searchParams.set('node_id',     String(PVP_TYRANT_NODE_ID));
-    const doc = await fetchDoc(nodeUrl.href, 'node 9 (Tyrant Conclave)');
+    const doc = await fetchNodeDoc(nodeUrl.href, 'node 9 (Tyrant Conclave)', instanceId, PVP_TYRANT_NODE_ID, 'pvp');
     if (!doc) return;
 
     const inNodeCooldown = pvpHasCooldown(doc);
@@ -2212,7 +2280,7 @@ Core.module({
         nodeUrl.searchParams.set('source',      PVP_SOURCE);
         nodeUrl.searchParams.set('instance_id', instanceId);
         nodeUrl.searchParams.set('node_id',     String(nodeId));
-        const doc = await fetchDoc(nodeUrl.href, `passive node ${nodeId}`);
+        const doc = await fetchNodeDoc(nodeUrl.href, `passive node ${nodeId}`, instanceId, nodeId, 'pvp');
         if (!doc) continue;
         const inNodeCooldown = pvpHasCooldown(doc);
         if (inNodeCooldown) pvpSetCooldown(nodeId, pvpExtractCooldownTimer(doc));
@@ -2309,6 +2377,7 @@ Core.module({
 
   async function saGetAvailableArmyNodes(instanceId) {
     const cubeState = await getCubeState(instanceId);
+    if (cubeIsClosed()) return new Set();                      // v3.10.0: a closed Cube shows no Shadow army fights any more
 
     if (!cubeState?.nodes?.length) {
       saWarn('Could not read cube STATE nodes; trying all SA target nodes');
@@ -2324,8 +2393,8 @@ Core.module({
       if (node.status === 'hidden' || node.status === 'locked') continue;
       available.add(nodeId);
     }
-    if (!available.size) {
-      saWarn('No available army nodes in STATE — trying all target nodes');
+    if (!available.size && !cubeState.nodes.some(n => n.type === 'army')) {
+      saWarn('No army nodes in STATE — trying all target nodes');
       return new Set(SA_TARGET_NODES);
     }
     return available;
@@ -2351,7 +2420,7 @@ Core.module({
         nodeUrl.searchParams.set('source',      SA_SOURCE);
         nodeUrl.searchParams.set('instance_id', instanceId);
         nodeUrl.searchParams.set('node_id',     String(nodeId));
-        const { ok, text } = await fetchText(nodeUrl.href);
+        const { ok, text } = await fetchNodeText(nodeUrl.href, instanceId, nodeId, 'sa');
         if (!ok) continue;
         const _rst = saParseServerTime(text);
         if (_rst) saSetServerTime(_rst);
@@ -2903,7 +2972,7 @@ Core.module({
     nodeUrl.searchParams.set('source',      SA_SOURCE);
     nodeUrl.searchParams.set('instance_id', instanceId);
     nodeUrl.searchParams.set('node_id',     String(nodeId));
-    const { ok, text } = await fetchText(nodeUrl.href);
+    const { ok, text } = await fetchNodeText(nodeUrl.href, instanceId, nodeId, 'sa');
     if (!ok) {
       saNodeStats[nodeId] = { ...(saNodeStats[nodeId] || {}), scanning: false };
       saWarn(`Node ${nodeId}: page fetch failed`);
@@ -3529,7 +3598,12 @@ Core.module({
   async function pveFetchLocationPage(instanceId, locationId) {
     const url = `${PVE_LOCATION_BASE}?instance_id=${instanceId}&location_id=${locationId}`;
     const fetchedAt = Date.now();
-    const doc = await fetchDoc(url, `pve location ${locationId}`);
+    let doc = await fetchDoc(url, `pve location ${locationId}`);
+    if (!doc) {                                                 // v3.10.0: enter the node the way the page does and read the page it answers with
+      const nd = (cubeStateCache?.data?.nodes || []).find(n => Number(n.linked_location_id) === Number(locationId));
+      const to = nd ? await cubeEnterNode(instanceId, Number(nd.id), 'pve') : null;
+      if (to) { const r2 = await fetchText(to); if (r2.ok && r2.text) doc = new DOMParser().parseFromString(r2.text, 'text/html'); }
+    }
     if (!doc) return { mobs: [], stamina: null, failed: true, looksValid: false };
     if (Core.me && Core.me.ingest) Core.me.ingest(doc, { at: fetchedAt });   // v3.4.0: this page was just fetched, so its top bar beats a stale one
 
@@ -4388,6 +4462,13 @@ Core.module({
       if (!instanceId) return;
 
       await getCubeState(instanceId);
+
+      if (cubeIsClosed()) {                                    // v3.10.0: a closed Cube can only be read through its PvE nodes
+        if (cubeClosedLogged !== String(instanceId)) { cubeClosedLogged = String(instanceId); addLog('sys', 'info', `Cube #${instanceId} is closed: PvP and Shadow army fights are not shown by the game any more, only the PvE nodes are read (nothing is attacked)`); }
+        pvpHasScanned = true;
+        await pveReadOnlyScan(instanceId);
+        return;
+      }
 
       if (!masterEnabled) {
         await Promise.all([
