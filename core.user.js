@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Core (addon loader)
 // @namespace    https://example.local/
-// @version      4.1.3
+// @version      4.1.4
 // @description  Tiny bootstrap: loads Core from GitHub and keeps it up to date by itself, like the addons.
 // @match        https://demonicscans.org/*
 // @run-at       document-start
@@ -33,6 +33,9 @@
  *   - Without the grants (or if the page blocks inline scripts) this file behaves exactly like 4.0: no bridge, no runners.
  *   - In a runner tab runner-boot.js (next to core.js) runs BEFORE core.js: it signs that account in and writes its page into the tab.
  *
+ * 4.1.4: forwards `fetch: false` to Tampermonkey when the page asks for it. An `anonymous` request may run through fetch, which never shows the reply's Set-Cookie to the script: a runner then gets no
+ *        cookie at all and every sign-in ends in "Your security token expired". With `fetch: false` (XHR mode) the cookie is visible; runner-boot.js tests both and keeps the one that works. Still always anonymous.
+ *        Update this script in Tampermonkey for it.
  * 4.1.3: a runner's cookie jar is handed to Tampermonkey as its documented `cookie` option as well as a Cookie header. In an `anonymous` request (fetch mode) a build may drop the header, and then no
  *        cookie reaches the site: the login's token (tied to the session cookie) is refused with "Your security token expired" however often the sign-in is retried. Update this script in Tampermonkey for it.
  * 4.1.2: refuses to start in a document that is not http(s) (about:blank, srcdoc, blob:) and in a runner frame without core_profile (core.js refuses too, so an older
@@ -202,7 +205,7 @@
     }, 4000);
   }
 
-  root.__coreBoot = { version: '4.1.3', url: CORE_URL, check, pending, readyVersion };
+  root.__coreBoot = { version: '4.1.4', url: CORE_URL, check, pending, readyVersion };
 
   function startCore() {
   const saved = ls.get(K);
@@ -263,6 +266,7 @@
       gmx({
         method, url: u.href, headers: hd, cookie: ck && hd[ck] ? String(hd[ck]) : undefined,
         data: d.body instanceof ArrayBuffer ? new Blob([d.body]) : d.body,
+        fetch: d.fetch === false ? false : undefined,       // XHR mode, only when the page asks (see 4.1.4)
         anonymous: true,                                    // never the browser's own cookies: the page supplies the jar's Cookie header itself
         redirect: d.redirect === 'follow' ? 'follow' : 'manual',
         responseType: 'arraybuffer', timeout: 55000,
