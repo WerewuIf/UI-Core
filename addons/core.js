@@ -2876,9 +2876,9 @@
   //   Core.realm.probe()        asks the bridge for the login page and reports what came back: { bridge, status, setCookieVisible, headers }
   //                             setCookieVisible false = this Tampermonkey build hides Set-Cookie from the script, runners cannot sign in by themselves
   // Core.runners   one small channel (BroadcastChannel 'core-runners', NOT per account) that carries STATUS ONLY between all of the
-  //                user's tabs: which accounts have a tab, what each one is doing. Nothing else ever travels on it.
+  //                user's tabs and hidden runner frames: which accounts are open, where their runner lives, and what each one is doing. Nothing else ever travels on it.
   //   Core.runners.publish({ ...fields })   merge fields into this tab's status (e.g. { auto: true, state: 'RUNNING', line: '...' }) and send it
-  //   Core.runners.list()       -> [{ pid, tab, realm, self, age, data }]  tabs heard from in the last 30 s (this tab included once it published)
+  //   Core.runners.list()       -> [{ pid, tab, realm, frame, self, age, data }]  tabs heard from in the last 30 s (this tab included once it published)
   //   Core.runners.get(pid)     -> the freshest entry for that account, preferring its runner tab over a normal tab
   //   Core.runners.open(pid, { path, force })  start that account's runner as a hidden frame inside THIS tab (no new browser tab); refuses with reason 'live-in-your-tab' when the
   //                                            tab you are looking at IS that account, because two tabs would both drive it
@@ -2905,13 +2905,13 @@
   const runners = (() => {
     const TTL = 30000, HEARTBEAT = 10000;
     let bc = null; try { bc = root.BroadcastChannel ? new root.BroadcastChannel('core-runners') : null; } catch (_) { /* */ }
-    const seen = new Map();                 // tab id -> { tab, pid, realm, at, data }
+    const seen = new Map();                 // tab id -> { tab, pid, realm, frame, at, data }
     let mine = null;                        // this tab's published fields (null until something publishes)
     let hb = null;
     const fresh = (x) => Date.now() - x.at < TTL;
-    const rows = () => [...seen.values()].filter(fresh).map((x) => ({ pid: x.pid, tab: x.tab, realm: x.realm, self: x.tab === TAB, age: Date.now() - x.at, data: x.data }));
+    const rows = () => [...seen.values()].filter(fresh).map((x) => ({ pid: x.pid, tab: x.tab, realm: x.realm, frame: !!x.frame, self: x.tab === TAB, age: Date.now() - x.at, data: x.data }));
     const changed = () => { try { dispatch('runners:change', rows()); } catch (_) { /* */ } };
-    const msg = (type, extra) => Object.assign({ type, tab: TAB, pid: player.id(), realm: !!REALM, at: Date.now() }, extra);
+    const msg = (type, extra) => Object.assign({ type, tab: TAB, pid: player.id(), realm: !!REALM, frame: !!root.frameElement, at: Date.now() }, extra);
     const post = (m) => { try { if (bc) bc.postMessage(m); } catch (_) { /* not cloneable */ } };
     function announce() { if (mine) { const m = msg('status', { data: mine }); seen.set(TAB, m); post(m); changed(); } }
     function publish(fields) {
@@ -4049,7 +4049,7 @@
 
   /* ------------------------------------------------------------ export --- */
   const Core = {
-    __isCore: true, apiLevel: API, version: '3.23.1', debug: false, tabId: TAB,
+    __isCore: true, apiLevel: API, version: '3.23.2', debug: false, tabId: TAB,
     esc, sleep, debounce, fmt, int, compact, parseNum, parseJson,
     on, off, once, emit,
     state, store, storage, player, realm, runners,
