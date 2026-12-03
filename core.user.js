@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Core (addon loader)
 // @namespace    https://example.local/
-// @version      4.1.2
+// @version      4.1.3
 // @description  Tiny bootstrap: loads Core from GitHub and keeps it up to date by itself, like the addons.
 // @match        https://demonicscans.org/*
 // @run-at       document-start
@@ -33,6 +33,8 @@
  *   - Without the grants (or if the page blocks inline scripts) this file behaves exactly like 4.0: no bridge, no runners.
  *   - In a runner tab runner-boot.js (next to core.js) runs BEFORE core.js: it signs that account in and writes its page into the tab.
  *
+ * 4.1.3: a runner's cookie jar is handed to Tampermonkey as its documented `cookie` option as well as a Cookie header. In an `anonymous` request (fetch mode) a build may drop the header, and then no
+ *        cookie reaches the site: the login's token (tied to the session cookie) is refused with "Your security token expired" however often the sign-in is retried. Update this script in Tampermonkey for it.
  * 4.1.2: refuses to start in a document that is not http(s) (about:blank, srcdoc, blob:) and in a runner frame without core_profile (core.js refuses too, so an older
  * loader is covered as well).
  *
@@ -200,7 +202,7 @@
     }, 4000);
   }
 
-  root.__coreBoot = { version: '4.1.2', url: CORE_URL, check, pending, readyVersion };
+  root.__coreBoot = { version: '4.1.3', url: CORE_URL, check, pending, readyVersion };
 
   function startCore() {
   const saved = ls.get(K);
@@ -252,9 +254,14 @@
     if (u.origin !== sandbox.location.origin) { reply(false, null, 'the bridge only talks to ' + sandbox.location.origin); return; }
     const method = String(d.method || 'GET').toUpperCase();
     if (!METHODS.test(method)) { reply(false, null, 'method not allowed'); return; }
+    // The runner's cookie jar travels as a Cookie header. In a request that is `anonymous` (no browser cookies) Tampermonkey runs in fetch mode, where a Cookie header
+    // is a forbidden one, so a build that drops it sends NO cookie at all: every request opens a new session and the login's token can never match ("Your security
+    // token expired", however often it is retried). The documented way to hand Tampermonkey a cookie is the `cookie` option ("patched into the sent cookie set"): it is
+    // sent as well. The same pairs twice are harmless; a build that ignores the option (Violentmonkey) still gets the header.
+    const hd = d.headers || {}, ck = Object.keys(hd).find((k) => k.toLowerCase() === 'cookie');
     try {
       gmx({
-        method, url: u.href, headers: d.headers || {},
+        method, url: u.href, headers: hd, cookie: ck && hd[ck] ? String(hd[ck]) : undefined,
         data: d.body instanceof ArrayBuffer ? new Blob([d.body]) : d.body,
         anonymous: true,                                    // never the browser's own cookies: the page supplies the jar's Cookie header itself
         redirect: d.redirect === 'follow' ? 'follow' : 'manual',
