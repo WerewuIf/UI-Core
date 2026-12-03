@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.1',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.2',
   // Offered to other addons through Core capabilities (guides/REFERENCE.md §9, "Capabilities"):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.19.1';
+const ID = 'automator', VERSION = '1.19.2';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -284,17 +284,30 @@ const Accts = (() => {
   function row(pid, name, self) {
     const e = self ? null : (Core.runners && Core.runners.get ? Core.runners.get(pid) : null);
     const d = (e && e.data && e.data.automator) || null;
-    let auto = self ? !!Run.wanted() : d ? !!d.auto : false;
-    if (!self && !d) { try { auto = !!((Core.store.at(pid, ID + '-state', { def: {} }).get() || {}).run); } catch (_) { /* */ } }
+    // The per-account run flag is authoritative. The runner's BroadcastChannel heartbeat can be a few seconds old.
+    let auto = self ? !!Run.wanted() : !!(d && d.auto);
+    if (!self) { try { auto = !!((Core.store.at(pid, ID + '-state', { def: {} }).get() || {}).run); } catch (_) { /* keep the last published value */ } }
+    let framePending = false;
+    if (!self) { try { framePending = !!document.getElementById('core-runner-' + pid); } catch (_) { /* */ } }
     let line = d && d.line || '';
     if (!self && !line) { try { const rows = Core.store.at(pid, ID + '-log', { def: [] }).get() || []; const l = rows[rows.length - 1]; if (l) line = String(l.m).slice(0, 140); } catch (_) { /* */ } }
     const b = self ? bossNow() : d && d.boss ? { name: d.boss, pct: Number(d.pct) || 0 } : null;
     let sess = d ? String(d.sess || '') : ''; if (self) { try { sess = String(Guard.info().faulted || ''); } catch (_) { sess = ''; } }
-    return { pid, name, self, open: !!e, runner: !!(e && e.realm), state: self ? Status.get() : d ? d.state : '', auto, line, boss: b ? b.name : '', pct: b ? b.pct : 0, sess };
+    return { pid, name, self, open: !!e, runner: !!(e && e.realm), frame: !!(e && e.frame) || framePending, framePending, state: self ? Status.get() : d ? d.state : '', auto, line, boss: b ? b.name : '', pct: b ? b.pct : 0, sess };
   }
   function setAuto(pid, on) {
     Core.store.at(pid, ID + '-state', { def: {} }).update((st) => { st.run = !!on; });
-    if (on && Core.runners && Core.runners.open && !(Core.runners.get && Core.runners.get(pid))) { try { return Core.runners.open(pid, { path: '/stats.php' }); } catch (_) { return { ok: false, reason: 'error' }; } }
+    if (on && Core.runners && Core.runners.open && !(Core.runners.get && Core.runners.get(pid))) {
+      try {
+        const r = Core.runners.open(pid, { path: '/stats.php' });
+        // A synchronous frame creation failure must not leave a ghost Auto-on flag behind.
+        if (r && r.ok === false && r.reason === 'frame-failed') Core.store.at(pid, ID + '-state', { def: {} }).update((st) => { st.run = false; });
+        return r;
+      } catch (_) {
+        Core.store.at(pid, ID + '-state', { def: {} }).update((st) => { st.run = false; });
+        return { ok: false, reason: 'error' };
+      }
+    }
     return { ok: true };
   }
   const nameOf = (pid) => { const r = list().find((x) => x.pid === String(pid)); return r ? r.name : '#' + pid; };
@@ -824,7 +837,13 @@ const Run = (() => {
     const w = !!s.run;
     if (w === wanted) return;
     wanted = w; Pub.soon();
-    if (w) Kernel.engineStart(true); else { pausedBy.clear(); Engine.halt(); Kernel.engineStop(); try { Farm.stop(); } catch (_) { /* */ } }
+    if (w) Kernel.engineStart(true); else {
+      pausedBy.clear(); Engine.halt(); Kernel.engineStop(); try { Farm.stop(); } catch (_) { /* */ }
+      // A stop from another tab follows the same restore path as the local Stop button.
+      if (Tab.isMain()) Promise.resolve().then(() => {
+        try { if (typeof Presets !== 'undefined' && Presets.origin.get()) Presets.restore('stopped from another tab').catch(() => {}); } catch (_) { /* */ }
+      });
+    }
     UI.dirty();
   });
   return {
@@ -1665,34 +1684,60 @@ const BuildKit = (() => {
   }
   // takes the unequips first, then the equips (a crystal cannot go on while it is still linked); one retry for a crystal that is still linked
   // to gear that is not on. Never throws.
-  async function runDiff(st, diff, tail) {                              // tail: crystals to take off once the rest is done (the ones a restore frees again)
+  async function runDiff(st, diff, tail, verifyWanted) {                  // tail: crystals to take off once the rest is done (the ones the snapshot had free)
     let moves = 0; const notes = [];
-    const label = (key) => { const i = st.cards.findIndex((x) => x.key === key), c = st.cards[i]; return (c && c.label) || 'slot ' + (i + 1); };   // the slot's name (\"Weapon\", \"Ring 2\"), never a picture's path
+    const label = (key) => { const i = st.cards.findIndex((x) => x.key === key), c = st.cards[i]; return (c && c.label) || 'slot ' + (i + 1); };
     const nm = (id) => { const c = st.catalog[String(id)]; return c ? (c.name || (typeof c.type === 'string' && c.type ? c.type.charAt(0).toUpperCase() + c.type.slice(1) + ' crystal' : 'crystal')) + (c.level ? ' Lv' + c.level : '') : 'crystal #' + id; };
+    const layout = () => Kit.layoutOf(st.cards || []);
+    const worn = (id) => Object.values(layout()).some((ids) => (ids || []).map(String).includes(String(id)));
+    const onSlot = (id, key) => ((layout()[key] || []).map(String)).includes(String(id));
+    const refresh = async () => { try { st = await loadCrystals(); return true; } catch (_) { return false; } };
     const plan = [...diff.unequip.map((id) => 'Take off ' + nm(id)), ...diff.equip.map((m) => 'Put ' + nm(m.id) + ' on ' + label(m.key)), ...(tail || []).map((id) => 'Take off ' + nm(id))];
-    const base = Prog.sub('Crystals', plan); let k = 0; const tick = () => { if (base >= 0) Prog.go(base + k); k++; };   // every move is a step of the status bar
+    const base = Prog.sub('Crystals', plan); let k = 0; const tick = () => { if (base >= 0) Prog.go(base + k); k++; };
     for (const id of diff.unequip) {
+      if (!worn(id)) continue;                                      // an earlier interrupted attempt already took it off
       tick();
       const r = await crystalAct(st, { action: 'unequip_crystal', crystal_id: String(id) });
-      if (!r.ok) return { ok: false, moves, message: `could not take crystal #${id} off: ${r.error}`, notes };
-      st = r.st; moves++; await sleep(GAP);
+      if (r.ok) { st = r.st; moves++; await sleep(GAP); continue; }
+      if (await refresh() && !worn(id)) continue;                   // the server may have committed the write before a stale/error reply
+      return { ok: false, moves, message: `could not take crystal #${id} off: ${r.error}`, notes, st };
     }
     for (const m of diff.equip) {
+      if (onSlot(m.id, m.key)) continue;                            // idempotent when a previous attempt already placed it
       tick();
-      const put = async () => { const c = st.cards.find((x) => x.key === m.key); const op = c && c.equipmentInvId ? (c.openSlots || []).find((o) => o.powered) || (c.openSlots || [])[0] : null; if (!op) return { ok: false, error: 'no open slot on ' + label(m.key) }; return crystalAct(st, { action: 'equip_crystal', crystal_id: String(m.id), slot_id: String(c.equipmentInvId), position_no: String(op.pos) }); };
+      const put = async () => {
+        const c = st.cards.find((x) => x.key === m.key), op = c && c.equipmentInvId ? (c.openSlots || []).find((x) => x.powered) || (c.openSlots || [])[0] : null;
+        if (!op) return { ok: false, error: 'no open slot on ' + label(m.key) };
+        return crystalAct(st, { action: 'equip_crystal', crystal_id: String(m.id), slot_id: String(c.equipmentInvId), position_no: String(op.pos) });
+      };
       let r = await put();
-      if (!r.ok && !/no open slot/.test(r.error || '')) {              // maybe still linked to a piece that is not on: free it, once
-        try { st = await loadCrystals(); } catch (_) { /* keep the old state */ }                  // a rejected write may have rotated the token
-        const u = await crystalAct(st, { action: 'unequip_crystal', crystal_id: String(m.id) });
-        if (u.ok) { st = u.st; r = await put(); }
+      if (!r.ok) {
+        if (await refresh() && onSlot(m.id, m.key)) continue;
+        // A crystal can still be linked to an item which is no longer equipped. Free it once, then retry.
+        if (worn(m.id)) {
+          const u = await crystalAct(st, { action: 'unequip_crystal', crystal_id: String(m.id) });
+          if (u.ok) st = u.st; else await refresh();
+        }
+        if (!onSlot(m.id, m.key)) r = await put();
+        if (!r.ok && await refresh() && onSlot(m.id, m.key)) continue;
       }
       if (!r.ok) { notes.push(`crystal #${m.id}: ${r.error}`); continue; }
       st = r.st; moves++; await sleep(GAP);
+      if (!onSlot(m.id, m.key) && !(await refresh() && onSlot(m.id, m.key))) notes.push(`crystal #${m.id}: placement could not be verified on ${label(m.key)}`);
     }
     for (const id of (tail || [])) {
+      if (!worn(id)) continue;
       tick();
       const u = await crystalAct(st, { action: 'unequip_crystal', crystal_id: String(id) });
-      if (u.ok) { st = u.st; moves++; await sleep(GAP); } else { try { st = await loadCrystals(); } catch (_) { /* keep the old state */ } }   // a refusal is ignored
+      if (u.ok) { st = u.st; moves++; await sleep(GAP); }
+      else if (!(await refresh()) || worn(id)) notes.push(`could not free previously unused crystal #${id}: ${u.error}`);
+    }
+    if (verifyWanted) {
+      const actual = layout();
+      for (const key of Object.keys(verifyWanted)) {
+        const a = (actual[key] || []).map(String).slice().sort(), w = (verifyWanted[key] || []).map(String).slice().sort();
+        if (JSON.stringify(a) !== JSON.stringify(w)) notes.push(`${label(key)}: crystal layout did not match the saved build`);
+      }
     }
     return { ok: !notes.length, moves, message: notes.length ? notes.join('; ') : '', notes, st };
   }
@@ -1705,15 +1750,15 @@ const BuildKit = (() => {
     // the crystals on the gear that is on right now ({ gearKey: [crystalId] }), or null when the page could not be read
     async current() { try { return Kit.layoutOf((await loadCrystals()).cards); } catch (_) { return null; } },
     // a layout remembered before crystals were keyed by slot, as slot keys (what is on the page now); one that is already by slot comes back as it is
-    async toSlots(layout) { try { return layout ? Kit.slotLayout(layout, (await loadCrystals()).cards).layout : layout; } catch (_) { return layout; } },
+    async toSlots(layout) { try { return layout ? Kit.slotLayout(layout, (await loadCrystals()).cards).layout : layout; } catch (_) { return null; } },
     async best() {
       try {
         const st = await loadCrystals(), cards = st.cards.filter((c) => c.slotCount > 0);
         if (!cards.length) return { ok: true, changed: false, moves: 0, message: 'no equipped gear has crystal slots' };
         if (!Object.keys(st.catalog).length) return { ok: true, changed: false, moves: 0, message: 'no activated crystals' };
-        const diff = Kit.layoutDiff(Kit.layoutOf(st.cards), Kit.bestLayout(cards, st.catalog));
+        const best = Kit.bestLayout(cards, st.catalog), diff = Kit.layoutDiff(Kit.layoutOf(st.cards), best);
         if (!diff.unequip.length && !diff.equip.length) return { ok: true, changed: false, moves: 0, message: 'already the best', layout: Kit.layoutOf(st.cards) };
-        const r = await runDiff(st, diff), layout = r.st ? Kit.layoutOf(r.st.cards) : null; delete r.st; return Object.assign({ changed: r.moves > 0, placed: diff.equip.map((m) => m.id), layout }, r);   // placed: so a restore can free the ones that were free before
+        const r = await runDiff(st, diff, [], best), layout = r.st ? Kit.layoutOf(r.st.cards) : null; delete r.st; return Object.assign({ changed: r.moves > 0, placed: diff.equip.map((m) => m.id), layout }, r);   // placed: so a restore can free the ones that were free before
       } catch (e) { return { ok: false, changed: false, moves: 0, message: (e && e.message) || String(e) }; }
     },
     // snap = snapshot(). placed = what best() put on (ids): those that were free at the time are freed again, also when they sit on gear that
@@ -1726,13 +1771,14 @@ const BuildKit = (() => {
         const { wanted, skipped } = Kit.restoreWanted(m.layout, st.cards);
         // A legacy snapshot that could not be matched fully says nothing about the slots it did not match: those are left exactly as they are (never emptied).
         if (m.legacy && m.unmapped.length) st.cards.forEach((c) => { if (!(c.key in m.layout)) wanted[c.key] = (c.crystalIds || []).map(String); });
-        const diff = Kit.layoutDiff(Kit.layoutOf(st.cards), wanted), gone = skipped.concat(m.unmapped).map((k) => (snap.labels && snap.labels[k]) || k);
-        let r = { ok: true, moves: 0, message: '' };
+        const overflow = Object.keys(m.layout).filter((k) => { const c = st.cards.find((x) => x.key === k); return c && (m.layout[k] || []).length > Math.max(0, c.slotCount | 0); });
+        const diff = Kit.layoutDiff(Kit.layoutOf(st.cards), wanted), gone = skipped.concat(m.unmapped, overflow).map((k) => (snap.labels && snap.labels[k]) || k);
         const free = new Set((snap.free || []).map(String)), keep = new Set([].concat(...Object.values(wanted)).map(String));
-        const tail = ((extra && extra.placed) || []).map(String).filter((id) => free.has(id) && !keep.has(id));   // were free before, so are freed again (a refusal is ignored)
-        if (diff.unequip.length || diff.equip.length || tail.length) { r = await runDiff(st, diff, tail); st = r.st || st; }
-        if (gone.length) r.message = (r.message ? r.message + '; ' : '') + `${gone.join(', ')}: no matching equipment slot, its crystals were left`;
-        r.skipped = gone; delete r.st; return r;
+        const tail = ((extra && extra.placed) || []).map(String).filter((id) => free.has(id) && !keep.has(id));
+        let r = await runDiff(st, diff, tail, wanted);
+        if (gone.length) r.message = (r.message ? r.message + '; ' : '') + `${gone.join(', ')}: no matching equipment slot or capacity; saved crystals were left`;
+        r.ok = !!r.ok && gone.length === 0;
+        r.skipped = gone; r.layout = r.st ? Kit.layoutOf(r.st.cards) : null; delete r.st; return r;
       } catch (e) { return { ok: false, moves: 0, message: (e && e.message) || String(e) }; }
     },
   };
@@ -1779,7 +1825,7 @@ const BuildKit = (() => {
     ready: () => true,
     team: readTeam,
     // before = readTeam() taken before the engine changed the pets. Moves the sigils of every position whose pet changed. Never throws.
-    async carry(before) {
+    async carry(before, onUndo) {
       const undo = [], notes = [];
       try {
         const after = await readTeam(), changes = Kit.positionChanges(before, after), pn = (inv) => (after.n && after.n[String(inv)]) || '';
@@ -1794,41 +1840,67 @@ const BuildKit = (() => {
             try {
               let now = await sigilInfo(c.to, slot);
               if (now.current && now.current.itemId === want.itemId) continue;
-              let opt = now.options.find((o) => o.itemId === want.itemId), removedFrom = null;
+              let opt = now.options.find((o) => o.itemId === want.itemId);
               if (!opt) { notes.push(`${c.pos}: ${want.name} is not usable on the new pet`); continue; }
-              if (opt.available <= 0) {                              // every copy is worn: the old pet gives it up
-                await sigilAct(c.from, slot, null); removedFrom = c.from;
-                now = await sigilInfo(c.to, slot); opt = now.options.find((o) => o.itemId === want.itemId);
-                if (!opt || opt.available <= 0) { notes.push(`${c.pos}: no free ${want.name}`); undo.push({ pet: c.from, slot, restore: want.itemId, took: null }); continue; }
-              }
               const prev = now.current ? now.current.itemId : null;
+              const u = { pet: c.to, slot, restore: prev, took: want.itemId, name: want.name, petName: pn(c.to), giveBack: opt.available <= 0 ? { pet: c.from, item: want.itemId } : null };
+              // Persist the undo intent before the first mutation. An interruption between removing
+              // the old sigil and equipping it on the new pet is therefore recoverable as well.
+              undo.push(u); try { if (typeof onUndo === 'function') onUndo(u); } catch (_) { /* journaling must not break the carry */ }
+              if (opt.available <= 0) {                              // every copy is worn: the old pet gives it up
+                await sigilAct(c.from, slot, null);
+                now = await sigilInfo(c.to, slot); opt = now.options.find((o) => o.itemId === want.itemId);
+                if (!opt || opt.available <= 0) { notes.push(`${c.pos}: no free ${want.name}`); continue; }
+              }
               if (prev) await sigilAct(c.to, slot, null);
               await sigilAct(c.to, slot, want.itemId);
-              undo.push({ pet: c.to, slot, restore: prev, took: want.itemId, name: want.name, petName: pn(c.to), giveBack: removedFrom ? { pet: removedFrom, item: want.itemId } : null });
             } catch (e) { notes.push(`${c.pos} ${slot}: ${e.message}`); }
           }
         }
         return { ok: !notes.length, moved: undo.filter((u) => u.took).length, undo, message: notes.join('; ') };
       } catch (e) { return { ok: false, moved: undo.filter((u) => u.took).length, undo, message: (e && e.message) || String(e) }; }
     },
-    // moves = the undo entries of every carry so far, undone newest first
+    // Undo the carry entries newest first. Repeating an undo is safe: an already restored sigil is treated as done,
+    // and a different sigil is a newer user choice that is never replaced.
     async undo(moves) {
-      const notes = []; let n = 0;
+      const notes = [], released = [], remaining = []; let n = 0;
       const list = (moves || []).slice().reverse(), base = Prog.sub('Sigils', list.map((u) => (u.name ? 'Move ' + u.name + ' back' + (u.petName ? ' off ' + u.petName : '') + ' (' + u.slot + ')' : 'Put back ' + u.slot + ' sigil'))); let k = 0;
+      async function restoreSlot(pet, slot, target, expectedFrom) {
+        const info = await sigilInfo(pet, slot), current = info.current ? String(info.current.itemId) : null;
+        target = target == null ? null : String(target); expectedFrom = expectedFrom == null ? null : String(expectedFrom);
+        if (current === target) return { ok: true };                  // already restored
+        if (current != null && current !== expectedFrom) return { ok: true, released: true, message: `left ${slot}: a different sigil is now equipped` };
+        if (current === expectedFrom && expectedFrom != null) { await sigilAct(pet, slot, null); n++; }
+        if (target == null) return { ok: true };
+        const fresh = await sigilInfo(pet, slot), opt = fresh.options.find((x) => String(x.itemId) === target);
+        if (!opt) return { ok: true, released: true, message: `left ${slot}: the saved sigil is no longer usable on this pet` };
+        if (opt.available <= 0) return { ok: false, retry: true, message: `${slot}: the saved sigil is still equipped elsewhere` };
+        await sigilAct(pet, slot, target); n++;
+        const verify = await sigilInfo(pet, slot);
+        return verify.current && String(verify.current.itemId) === target ? { ok: true } : { ok: false, retry: true, message: `${slot}: could not verify the saved sigil` };
+      }
       for (const u of list) {
         if (base >= 0) Prog.go(base + k); k++;
+        let retry = false;
         try {
           if (u.took) {
-            const cur = await sigilInfo(u.pet, u.slot);
-            if (cur.current && cur.current.itemId === u.took) { await sigilAct(u.pet, u.slot, null); n++; }
-            if (u.restore) { const o = (await sigilInfo(u.pet, u.slot)).options.find((x) => x.itemId === u.restore); if (o && o.available > 0) { await sigilAct(u.pet, u.slot, u.restore); n++; } else notes.push(`${u.slot}: the old sigil is not free`); }
-            if (u.giveBack) { const o = (await sigilInfo(u.giveBack.pet, u.slot)).options.find((x) => x.itemId === u.giveBack.item); if (o && o.available > 0) { await sigilAct(u.giveBack.pet, u.slot, u.giveBack.item); n++; } else notes.push(`${u.slot}: could not give it back`); }
-          } else if (u.restore) {                                    // a sigil taken off a pet that could not pass it on
-            const o = (await sigilInfo(u.pet, u.slot)).options.find((x) => x.itemId === u.restore); if (o && o.available > 0) { await sigilAct(u.pet, u.slot, u.restore); n++; }
+            const dest = await restoreSlot(u.pet, u.slot, u.restore, u.took);
+            if (dest.retry) { retry = true; notes.push(dest.message); }
+            if (dest.released) released.push(dest.message);
+          } else if (u.restore) {                                  // the old sigil was removed but could not be carried to the new pet
+            const dest = await restoreSlot(u.pet, u.slot, u.restore, null);
+            if (dest.retry) { retry = true; notes.push(dest.message); }
+            if (dest.released) released.push(dest.message);
           }
-        } catch (e) { notes.push(`${u.slot}: ${e.message}`); }
+          if (u.giveBack) {
+            const src = await restoreSlot(u.giveBack.pet, u.slot, u.giveBack.item, null);
+            if (src.retry) { retry = true; notes.push(src.message); }
+            if (src.released) released.push(src.message);
+          }
+        } catch (e) { retry = true; notes.push(`${u.slot}: ${(e && e.message) || String(e)}`); }
+        if (retry) remaining.push(u);
       }
-      return { ok: !notes.length, moved: n, message: notes.join('; ') };
+      return { ok: !remaining.length, moved: n, remaining, released, message: notes.join('; ') };
     },
   };
   return { crystals, sigils };
@@ -1951,37 +2023,93 @@ const Presets = (() => {
   /* what was on before the automator first changed anything: gear + pets (the engine's own read), crystals by piece of gear, and the sigils
    * it moved. Kept until you put it back (or forget it), also across a reload. */
   const originStore = Core.store(ID + '-origin', { def: null });
+  // Restoration may finish in a different tab (or after the run stops there): keep the
+  // Loadout card in sync with the shared journal instead of leaving a stale Saved build row.
+  try { originStore.watch(() => UI.dirty('origin')); } catch (_) { /* older Core: the next panel redraw catches up */ }
   let capturing = false, buildEpoch = 0;                              // buildEpoch: counts gear changes, so crystals are placed again after each
   const Origin = {
-    get: () => originStore.get() || null,
-    async ensure(t) {
-      if (Origin.get() || capturing) return;
+    get: () => {
+      const o = originStore.get() || null;
+      return o && (o.sel || o.crystals || (o.moves || []).length) ? o : null;
+    },
+    // Capture only the components this loadout is about to alter. A failed or incomplete read
+    // blocks the apply rather than creating a snapshot that cannot possibly restore the build.
+    async ensure(t, needs) {
+      needs = needs || { sel: true, crystals: true };
+      if (capturing) return { ok: false, message: 'another build snapshot is still being read' };
+      const existing = originStore.get() || null;
+      if ((!needs.sel || (existing && existing.sel)) && (!needs.crystals || (existing && existing.crystals))) return { ok: true };
       capturing = true;
       try {
-        const o = { at: Date.now(), boss: t ? t.name : '', sel: null, crystals: null, moves: [], left: null, probe: t ? { low: t.low, name: t.name, kind: t.kind, monsterId: t.monsterId, instanceId: t.instanceId, locationId: t.locationId, cap: t.cap, userDmg: t.userDmg } : null };   // left: the build this automator put on last (to see whether you changed it yourself); probe: the boss to read it against
-        if (t && available(BEST)) { try { const r = await withTimeout(Promise.resolve(Core.call('build.predict', (await engineMob(t)) || bossOf(t))), 60000, null); if (r && r.ok !== false && r.sel && r.sel.gear) o.sel = r.sel; } catch (_) { /* no gear / pet read */ } }
-        try { o.crystals = await withTimeout(BuildKit.crystals.snapshot(), 30000, null); } catch (_) { /* no crystal read */ }
+        const o = existing || { at: Date.now(), boss: t ? t.name : '', sel: null, crystals: null, moves: [], left: null, probe: null };
+        if (needs.sel && !o.sel) {
+          if (!t || !available(BEST) || !Core.has || !Core.has('build.predict') || !Core.has('build.apply')) {
+            return { ok: false, message: 'the Build Engine cannot read and restore gear + pets; no loadout changes were made' };
+          }
+          let r = null;
+          try { r = await withTimeout(Promise.resolve(Core.call('build.predict', (await engineMob(t)) || bossOf(t))), 60000, null); } catch (_) { /* checked below */ }
+          if (!r || r.ok === false || !r.sel || !r.sel.gear || !Array.isArray(r.sel.mains)) {
+            return { ok: false, message: 'could not safely read your current gear + pets; no loadout changes were made' };
+          }
+          o.sel = r.sel;
+          o.probe = { low: t.low, name: t.name, kind: t.kind, monsterId: t.monsterId, instanceId: t.instanceId, locationId: t.locationId, cap: t.cap, userDmg: t.userDmg };
+        }
+        if (needs.crystals && !o.crystals) {
+          let snap = null;
+          try { snap = await withTimeout(BuildKit.crystals.snapshot(), 30000, null); } catch (_) { /* checked below */ }
+          if (!snap || !snap.layout) return { ok: false, message: 'could not safely read your crystal layout; no loadout changes were made' };
+          o.crystals = snap;
+        }
         originStore.set(o);
-        log(`📌 remembered your build (${o.sel ? 'gear + pets' : 'gear / pets NOT read'}${o.crystals ? ' + crystals' : ''}) so it can be put back`, o.sel ? 'info' : 'warn');
+        UI.dirty();
+        const labels = [o.sel ? 'gear + pets' : '', o.crystals ? 'crystals' : ''].filter(Boolean).join(' + ');
+        log(`📌 remembered your build (${labels}) so it can be put back`, 'info');
+        return { ok: true };
       } finally { capturing = false; }
     },
-    addPlaced(ids) { if (!ids || !ids.length) return; const o = Origin.get(); if (!o) return; o.placed = Array.from(new Set((o.placed || []).concat(ids.map(String)))); originStore.set(o); },
-    addMoves(list) { if (!list || !list.length) return; const o = Origin.get(); if (!o) return; o.moves = (o.moves || []).concat(list); originStore.set(o); },
-    clear() { originStore.set(null); },
-    // Someone else (you, another tab, another addon) changed the build: whatever that touched is no longer "what was on before", so it is NOT put back
-    // over your change. gear / pets / crystals each only lose their own part; when nothing is left to put back, the memory goes.
+    addPlaced(ids) { const o = originStore.get(); if (!o) return; o.crystalsAttempted = true; if (ids && ids.length) o.placed = Array.from(new Set((o.placed || []).concat(ids.map(String)))); originStore.set(o); UI.dirty(); },
+    addMoves(list) { if (!list || !list.length) return; const o = originStore.get(); if (!o) return; o.moves = (o.moves || []).concat(list); originStore.set(o); UI.dirty(); },
+    setMoves(list) { const o = originStore.get(); if (!o) return; o.moves = (list || []).slice(); if (!o.moves.length) delete o.moves; if (!o.sel && !o.crystals && !o.moves.length) originStore.set(null); else originStore.set(o); UI.dirty(); },
+    drop(part) {
+      const o = originStore.get(); if (!o) return;
+      if (part === 'sel') { o.sel = null; o.left = null; o.probe = null; }
+      else if (part === 'crystals') { o.crystals = null; o.crystalsLeft = null; o.placed = []; delete o.crystalsAttempted; }
+      else if (part === 'moves') o.moves = [];
+      if (!o.sel && !o.crystals && !(o.moves || []).length) originStore.set(null); else originStore.set(o);
+      UI.dirty();
+    },
+    clear() { originStore.set(null); UI.dirty(); },
+    // A manual change releases only the affected component. Gear changes also affect crystals;
+    // pet changes affect sigils, but neither should erase unrelated recovery work.
     touched(owner) {
       const o = Origin.get(); if (!o || capturing) return;
-      const parts = { 'gear-presets': ['sel'], 'pet-presets': ['sel'], 'build-engine': ['sel'], 'crystal-presets': ['crystals'] }[owner] || ['sel', 'crystals', 'moves'];
-      parts.forEach((k) => { if (k === 'moves') o.moves = []; else o[k] = null; }); if (parts.includes('crystals')) o.placed = [];
-      if (!o.sel && !o.crystals && !(o.moves || []).length) { Origin.clear(); log('📌 you changed your build yourself, so the automator will not put the old one back over it', 'info'); }
-      else { originStore.set(o); log(`📌 you changed ${parts.map((k) => ({ sel: 'gear + pets', crystals: 'crystals', moves: 'sigils' }[k])).join(' + ')} yourself, so that part will not be put back`, 'info'); }
+      const parts = {
+        'gear-presets': ['sel', 'crystals'],
+        'pet-presets': ['sel', 'moves'],
+        'build-engine': ['sel', 'crystals', 'moves'],
+        'crystal-presets': ['crystals'],
+      }[owner] || ['sel', 'crystals', 'moves'];
+      parts.forEach((k) => {
+        if (k === 'moves') o.moves = [];
+        else if (k === 'sel') { o.sel = null; o.left = null; o.probe = null; }
+        else { o.crystals = null; o.crystalsLeft = null; o.placed = []; }
+      });
+      if (!o.sel && !o.crystals && !(o.moves || []).length) originStore.set(null); else originStore.set(o);
+      UI.dirty();
+      log(`📌 you changed ${parts.map((k) => ({ sel: 'gear + pets', crystals: 'crystals', moves: 'sigils' }[k])).join(' + ')} yourself, so that part will not be put back`, 'info');
     },
-    // read the build that is on right now (gear + pets) the way the capture did
+    // Read the build that is on right now (gear + pets) the way the capture did.
     async read(t) { try { const r = await withTimeout(Promise.resolve(Core.call('build.predict', (t && (await engineMob(t))) || (t && bossOf(t)) || {})), 45000, null); return r && r.ok !== false && r.sel && r.sel.gear ? r.sel : null; } catch (_) { return null; } },
-    // the crystals this automator left on the gear (so a restore can tell you moved them yourself). layout: given, or read now.
-    async markCrystals(layout) { const o = Origin.get(); if (!o || !o.crystals) return; const l = layout || await BuildKit.crystals.current(); const o2 = Origin.get(); if (l && o2) { o2.crystalsLeft = l; originStore.set(o2); } },
-    async markLeft(t) { const o = Origin.get(); if (!o || !o.sel || !available(BEST)) return; const sel = await Origin.read(t); const o2 = Origin.get(); if (sel && o2) { o2.left = sel; originStore.set(o2); } },
+    async markCrystals(layout) {
+      const o = originStore.get(); if (!o || !o.crystals) return false;
+      // Record that a write was attempted before relying on a post-write read. If the page is
+      // unavailable, restore must keep the snapshot rather than assume nothing moved.
+      o.crystalsAttempted = true; originStore.set(o);
+      let l = layout || null; if (!l) { try { l = await BuildKit.crystals.current(); } catch (_) { l = null; } }
+      const o2 = originStore.get(); if (l && o2) { o2.crystalsLeft = l; originStore.set(o2); UI.dirty(); return true; }
+      UI.dirty(); return false;
+    },
+    async markLeft(t) { const o = originStore.get(); if (!o || !o.sel || !available(BEST)) return; const sel = await Origin.read(t); const o2 = originStore.get(); if (sel && o2) { o2.left = sel; originStore.set(o2); } },
   };
   let chain = Promise.resolve();                                      // ensure() and restore() take turns, never overlap
   const exclusive = (fn) => { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };
@@ -2034,7 +2162,13 @@ const Presets = (() => {
       for (const kind of seq) { const want = W[kind]; if (!want || (kind === 'crystal' && want === '__best') || applied[kind] === memoOf(kind, want, t)) continue; todo.push(stepOf(kind, want)); if (kind === BEST && sig) todo.push(SIG); }
       if (W.crystal === '__best' && (todo.length || applied.crystal !== '__best@' + buildEpoch)) todo.push(CRY);
       Prog.start('Switching build for ' + bossName(low), todo, undefined, true);
-      if (Object.keys(W).length) { Prog.at(REM); await Origin.ensure(t); }   // before anything moves: what is on now is what gets put back
+      if (Object.keys(W).length) {
+        Prog.at(REM);
+        const needsSel = !!(W.gear || W.pet || W[BEST]);
+        const needsCrystals = !!(W.crystal || W.gear || W[BEST]);
+        const remembered = await Origin.ensure(t, { sel: needsSel, crystals: needsCrystals });
+        if (!remembered.ok) { log(`⚠️ build for ${esc(bossName(low))} not applied: ${esc(remembered.message)}`, 'warn'); return; }
+      }   // before anything moves: only alter components with a complete saved snapshot
       for (const kind of seq) {
         const want = W[kind];
         if (!want || (kind === 'crystal' && want === '__best')) continue;
@@ -2055,6 +2189,7 @@ const Presets = (() => {
         let r;
         try { r = await withTimeout(Core.call('preset.' + kind + '.apply', String(want), opts), 120000, { ok: false, message: 'timed out' }); }
         catch (e) { r = { ok: false, message: (e && e.code === 'NO_CAP') ? 'the addon that offered it is gone' : ((e && e.message) || String(e)) }; }
+        if (kind === 'crystal') await Origin.markCrystals();     // a failed preset may still have moved some crystals
         if (kind === BEST && !ex.ran) Prog.note(lab, 'Gear + pets · ' + (r && r.ok !== false ? 'already the best' : 'failed'));
         if (kind === BEST && r && r.timing) log(`⏱ ${esc(bossName(low))}: ${timingText(r.timing)}`, 'info', 'build');
         if (kind === BEST && sig && !(r && r.ok !== false && r.changed)) Prog.drop(SIG);          // no new pets, so no sigils to move: not a step that is waited for
@@ -2062,13 +2197,11 @@ const Presets = (() => {
           applied[kind] = memo; log(`✅ ${kind === BEST ? 'best gear + pets' : kind + ' preset'} ${r.changed === false ? 'already on' : 'applied'}`, 'ok', 'build'); try { await syncMe(); } catch (_) { /* */ } Me.statsAt = 0;
           if (kind === 'gear' || (kind === BEST && r.changed)) buildEpoch++;
           if (r.changed !== false) changedAny = true;
-          if (kind === 'crystal') await Origin.markCrystals();
           if (kind === BEST && r.changed) {
             delete applied.gear; delete applied.pet;                  // the engine moved gear / pets: those memos no longer describe what is on
             if (sig && teamBefore) {                                  // sigils sit on pets: move them to the pets that took their place
               Prog.at(SIG);
-              const c = await BuildKit.sigils.carry(teamBefore);
-              Origin.addMoves(c.undo);
+              const c = await BuildKit.sigils.carry(teamBefore, (u) => Origin.addMoves([u]));
               if (c.moved) log(`✨ ${c.moved} sigil${c.moved === 1 ? '' : 's'} moved to the new pets`, 'ok', 'build');
               if (!c.ok) log(`⚠️ sigils: ${esc(c.message)}`, 'warn');
             }
@@ -2082,7 +2215,7 @@ const Presets = (() => {
           Prog.at(CRY);
           const r = await withTimeout(BuildKit.crystals.best(), 180000, { ok: false, message: 'timed out' });
           Origin.addPlaced(r && r.placed);
-          if (r && r.ok !== false) { await Origin.markCrystals(r.layout); }
+          await Origin.markCrystals(r && r.layout);           // keep partial writes recoverable even when best() reports a failure
           if (r && r.ok !== false && !r.changed) Prog.note(CRY, 'Crystals · already the best');
           if (r && r.ok !== false) { applied.crystal = memo; log(r.changed ? `✅ crystals placed (${r.moves} step${r.moves === 1 ? '' : 's'})` : '✅ crystals already the best', 'ok', 'build'); }
           else { failedAt[key] = Date.now(); log(`⚠️ best crystals: ${esc((r && r.message) || 'unknown')}`, 'warn'); }
@@ -2106,78 +2239,197 @@ const Presets = (() => {
     }
     return n;
   }
+  function safeRestoreSelection(original, left, live) {
+    const a = Plan.sigFromSel(original, null), b = Plan.sigFromSel(left, null), c = Plan.sigFromSel(live, null);
+    const canonical = (v) => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.keys(v).sort().reduce((o, k) => { o[k] = canonical(v[k]); return o; }, {}) : v;
+    const eq = (x, y) => JSON.stringify(canonical(x == null ? null : x)) === JSON.stringify(canonical(y == null ? null : y));
+    const petsOf = (sig) => ({ mains: (sig.mains || []).slice().sort(), links: sig.links || {} });
+    const gearChanged = !eq(c.gear || {}, b.gear || {});
+    const petsChanged = !eq(petsOf(c), petsOf(b));
+    // A component that differs from the Automator's last state but is already the original
+    // component is restored, not a new user choice. Only preserve genuinely newer values.
+    const manualGear = gearChanged && !eq(c.gear || {}, a.gear || {});
+    const manualPets = petsChanged && !eq(petsOf(c), petsOf(a));
+    if (manualGear && manualPets) return { selection: null, manualGear, manualPets, release: true };
+    return {
+      selection: Object.assign({}, original, {
+        gear: manualGear ? live.gear : original.gear,
+        mains: manualPets ? live.mains : original.mains,
+        link1: manualPets ? live.link1 : original.link1,
+        link2: manualPets ? live.link2 : original.link2,
+      }),
+      manualGear, manualPets, release: false,
+    };
+  }
   async function restoreNow(why) {
-    const o = Origin.get(); if (!o) return { ok: false, message: 'nothing remembered to put back' };
-    { const k = renamePets(o.sel) + renamePets(o.left); if (k) { o.failN = 0; o.failSig = ''; o.paused = false; originStore.set(o); log(`🐾 ${k} remembered pet name${k === 1 ? '' : 's'} updated to the new names (a Mythic awakening renames a pet)`, 'info'); } }
-    // The same failure 3 times in a row: stop retrying on a timer, but KEEP the remembered build. The Restore button ('you asked') still tries.
-    if ((o.failN || 0) >= 3 && why !== 'you asked') {
-      if (!o.paused) { o.paused = true; originStore.set(o); log('⏸️ putting your build back failed 3 times the same way — automatic retries are paused (the build is still remembered; use Restore to try again)', 'warn'); }
-      return { ok: false, message: 'paused after 3 identical failures' };
-    }
+    let o = Origin.get(); if (!o) return { ok: false, message: 'nothing remembered to put back' };
+    const explicit = why === 'you asked' || /stopped|recovered after reload|cube fast run/i.test(String(why || ''));
+    if (!explicit && Number(o.retryAt || 0) > Date.now()) return { ok: false, message: 'restore retry is scheduled' };
+    { const k = renamePets(o.sel) + renamePets(o.left); if (k) { o.failN = 0; o.failSig = ''; o.retryAt = 0; originStore.set(o); log(`🐾 ${k} remembered pet name${k === 1 ? '' : 's'} updated to the new names (a Mythic awakening renames a pet)`, 'info'); } }
     ensuring = true;
-    const notes = []; let liveSel = null, force = why === 'you asked';
+    const notes = []; let liveSel = null, restoreSel = null, force = why === 'you asked', gearSafe = true;
     try {
-      if (txOrphan()) {                                               // an unfinished change refuses every apply ('orphan'): recover / drop it first
+      if (txOrphan()) {
         const h = await healOrphan(why || 'restore', true);
-        if (!h.ok) { log(`⚠️ not everything went back: ${esc(h.message)} — it is still remembered, try again`, 'warn'); return { ok: false, message: h.message }; }
-        // after an interrupted change the gear / pets on now are a half-way state, not something you chose: put the remembered build back regardless
-        if (h.dismissed || h.recovered) force = true;
+        if (!h.ok) { notes.push(h.message || 'an interrupted build change is still open'); gearSafe = false; }
+        else if (h.dismissed || h.recovered) force = true;
       }
-      // Crystals: the Crystal Presets / the crystals page do not announce a change, so it is read: what sits on the gear now (still the gear we left)
-      // against what we left there. Different = you moved them yourself: they stay as they are.
-      if (o.crystals && !o.crystalsLeft && !(o.placed || []).length && !force) { o.crystals = null; originStore.set(o); }   // never moved by this automator: nothing to put back
-      if (o.crystals && o.crystalsLeft && !force) {
-        const now = await BuildKit.crystals.current(), norm = (l) => JSON.stringify(Object.keys(l || {}).sort().map((k) => [k, (l[k] || []).map(String).sort()]));
-        const left = Object.keys(o.crystalsLeft).some((k) => k.indexOf('slot:') !== 0) ? await BuildKit.crystals.toSlots(o.crystalsLeft) : o.crystalsLeft;   // (remembered before slots: matched by art)
-        if (now && norm(now) !== norm(left)) { o.crystals = null; o.placed = []; originStore.set(o); log('📌 your crystals are not what the automator left, so they were moved by you: they stay as they are', 'info'); }
-      }
-      // The build on now is not the one this automator left (you changed it while it was paused / idle / the page was closed): leave it alone.
-      if (o.sel && o.left && o.probe && !force) {
-        const live = liveSel = await Origin.read(o.probe);
-        if (live && Plan.distance(Plan.sigFromSel(live, null), Plan.sigFromSel(o.left, null)) > 0) {
-          Origin.clear(); Object.keys(applied).forEach((k) => delete applied[k]); buildEpoch++;   // what we remembered applying is not on any more
-          log('📌 your gear / pets are not what the automator left, so they were changed by you: they stay as they are', 'info');
-          return { ok: true, message: 'you changed your build yourself, so it was left as it is' };
+      if (!gearSafe) throw new Error(notes[0]);
+
+      // Gear/pets: a failed read is not permission to overwrite. If the original build is already
+      // back, release that item; if the live build differs from the last one we applied, release
+      // only the changed components and continue restoring unrelated crystals/sigils.
+      o = Origin.get();
+      if (o && o.sel && !force) {
+        liveSel = o.probe ? await Origin.read(o.probe) : null;
+        if (!liveSel) {
+          gearSafe = false;
+          notes.push('gear + pets: could not verify the current build safely; keeping the saved build');
+        } else {
+          const liveSig = Plan.sigFromSel(liveSel, null), originalSig = Plan.sigFromSel(o.sel, null);
+          if (Plan.distance(liveSig, originalSig) === 0) {
+            Origin.drop('sel');
+            log('✅ gear + pets were already back as before', 'ok');
+          } else if (o.left) {
+            const plan = safeRestoreSelection(o.sel, o.left, liveSel);
+            if (plan.manualGear || plan.manualPets) {
+              if (plan.manualGear) Origin.drop('crystals');
+              if (plan.manualPets) Origin.drop('moves');
+              Object.keys(applied).forEach((k) => delete applied[k]); buildEpoch++;
+              if (plan.release) {
+                Origin.drop('sel');
+                log('📌 you changed both gear and pets after the automator equipped them; both choices were left alone', 'info');
+              } else {
+                // Blend the live manual component with the saved original for the untouched one.
+                // Build Engine applies this as one verified transaction, so neither choice is clobbered.
+                restoreSel = plan.selection;
+                log('📌 your ' + [plan.manualGear ? 'gear' : '', plan.manualPets ? 'pets' : ''].filter(Boolean).join(' + ') + ' changed after the automator equipped them; that part will stay while the untouched part is restored', 'info');
+              }
+            }
+          } else {
+            // No verified "last applied" state (e.g. reload in the middle of marking it): avoid
+            // replacing a build we cannot prove belongs to this automator.
+            const gearChanged = JSON.stringify(liveSig.gear || {}) !== JSON.stringify(originalSig.gear || {});
+            const petsChanged = JSON.stringify(liveSig.mains || []) !== JSON.stringify(originalSig.mains || []) || JSON.stringify(liveSig.links || {}) !== JSON.stringify(originalSig.links || {});
+            Origin.drop('sel');
+            if (gearChanged) Origin.drop('crystals');
+            if (petsChanged) Origin.drop('moves');
+            log('📌 the last equipped build could not be verified, so gear + pets were left untouched', 'warn');
+          }
         }
       }
-      let backWhat = ''; try { if (o.sel && o.probe) { const live = liveSel || await Origin.read(o.probe); if (live) backWhat = Plan.describe(Plan.sigFromSel(live, null), Plan.sigFromSel(o.sel, null)); } } catch (_) { /* no detail */ }   // what will change, for the status text
-      const CRYR = 'Crystals · back on their gear', SIGR = 'Sigils · back on their pets';
-      Prog.start('Putting your build back', [...(o.sel ? ['Gear + pets'] : []), ...(o.crystals ? [CRYR] : []), ...((o.moves || []).length ? [SIGR] : [])], undefined, true);
-      log(`↩ putting your build back${why ? ' (' + esc(why) + ')' : ''}…`, 'info');
-      if (o.sel && Core.has && Core.has('build.apply')) {
-        Prog.at('Gear + pets'); const lab = 'Gear + pets' + (backWhat ? ' · ' + backWhat : ''), ex = Prog.exact(lab); if (backWhat) Prog.note('Gear + pets', lab);
-        const applyBack = () => withTimeout(Promise.resolve(Core.call('build.apply', { sel: o.sel }, { label: 'Your build', onStep: ex })), 240000, { ok: false, message: 'timed out' });
-        let r = await applyBack();
-        if (r && r.ok === false && /orphan/i.test(String(r.error || r.message || ''))) {   // a journal appeared between the check and the apply (another tab / addon): heal once, try again
-          const h = await healOrphan('retry', true);
-          if (h.ok) r = await applyBack();
+
+      // Build recovery is a prerequisite for crystals only when the gear snapshot is still pending.
+      // Never lay crystals onto an unknown intermediate gear set.
+      o = Origin.get();
+      if (o && o.sel) {
+        if (!gearSafe) notes.push('crystals: waiting until gear + pets can be verified');
+        else if (!Core.has || !Core.has('build.apply')) notes.push('gear + pets: Build Engine is unavailable; the saved build is retained');
+        else {
+          let backWhat = '';
+          try { const live = liveSel || (o.probe && await Origin.read(o.probe)); if (live) backWhat = Plan.describe(Plan.sigFromSel(live, null), Plan.sigFromSel(o.sel, null)); } catch (_) { /* no detail */ }
+          const lab = 'Gear + pets' + (backWhat ? ' · ' + backWhat : ''), ex = Prog.exact(lab);
+          Prog.at('Gear + pets'); if (backWhat) Prog.note('Gear + pets', lab);
+          const applyBack = () => withTimeout(Promise.resolve(Core.call('build.apply', { sel: restoreSel || o.sel }, { label: 'Your build', onStep: ex })), 240000, { ok: false, message: 'timed out' });
+          let r = await applyBack();
+          if (r && r.ok === false && /orphan/i.test(String(r.error || r.message || ''))) {
+            const h = await healOrphan('retry', true);
+            if (h.ok) r = await applyBack();
+          }
+          if (!ex.ran) Prog.note(lab, 'Gear + pets · ' + (r && r.ok !== false ? 'already as before' : 'failed'));
+          if (r && r.ok !== false) {
+            log(`✅ gear + pets ${r.changed === false ? 'were already as before' : 'put back'}`, 'ok');
+            Origin.drop('sel');
+          } else notes.push('gear + pets: ' + ((r && r.message) || 'failed'));
         }
-        if (!ex.ran) Prog.note(lab, 'Gear + pets · ' + (r && r.ok !== false ? 'already as before' : 'failed'));
-        if (r && r.ok !== false) log(`✅ gear + pets ${r.changed === false ? 'were already as before' : 'put back'}`, 'ok'); else notes.push('gear + pets: ' + ((r && r.message) || 'failed'));
-      } else if (!o.sel) notes.push('gear + pets were not read, so they stay as they are');
-      else Prog.drop('Gear + pets');                                 // the engine is gone: nothing to wait for
-      if (o.crystals) {
-        Prog.at(CRYR);
-        const r = await withTimeout(BuildKit.crystals.restore(o.crystals, { placed: o.placed }), 240000, { ok: false, message: 'timed out' });
-        if (r && r.ok !== false && !r.moves) Prog.note(CRYR, 'Crystals · already as before');
-        if (r && r.ok !== false) log(`✅ crystals ${r.moves ? 'put back on their gear' : 'were already as before'}${r.message ? ' (' + esc(r.message) + ')' : ''}`, 'ok'); else notes.push('crystals: ' + ((r && r.message) || 'failed'));
       }
-      if ((o.moves || []).length) {
-        Prog.at(SIGR);
-        const r = await withTimeout(BuildKit.sigils.undo(o.moves), 240000, { ok: false, message: 'timed out' });
-        if (r && r.ok !== false) log(`✅ sigils back on their pets (${r.moved})`, 'ok'); else notes.push('sigils: ' + ((r && r.message) || 'failed'));
+
+      // Crystals: verify the state we last left before writing. A missing read or an unmappable
+      // legacy layout is a retryable failure, not a reason to guess at slot identity.
+      o = Origin.get();
+      if (o && o.crystals) {
+        if (!o.crystalsLeft && !(o.placed || []).length && !o.crystalsAttempted && !force) {
+          Origin.drop('crystals');
+        } else if (o.sel) {
+          notes.push('crystals: waiting for the saved gear + pets to be restored');
+        } else {
+          let safe = force;
+          if (!force && o.crystalsLeft) {
+            const now = await BuildKit.crystals.current();
+            const left = Object.keys(o.crystalsLeft).some((k) => k.indexOf('slot:') !== 0) ? await BuildKit.crystals.toSlots(o.crystalsLeft) : o.crystalsLeft;
+            const norm = (l) => l && JSON.stringify(Object.keys(l).sort().map((k) => [k, (l[k] || []).map(String).sort()]));
+            if (!now || !left) notes.push('crystals: could not verify the current slot layout safely; keeping the saved build');
+            else if (norm(now) !== norm(left)) {
+              Origin.drop('crystals');
+              log('📌 your crystals changed after the automator equipped them, so they were left alone', 'info');
+            } else safe = true;
+          } else if (!force && !o.crystalsLeft) {
+            notes.push('crystals: no verified post-apply layout; keeping the saved build rather than guessing');
+          }
+          if (safe && Origin.get() && Origin.get().crystals) {
+            Prog.at('Crystals · back on their gear');
+            const r = await withTimeout(BuildKit.crystals.restore(o.crystals, { placed: o.placed }), 240000, { ok: false, message: 'timed out' });
+            if (r && r.ok !== false && !(r.skipped || []).length) {
+              log(`✅ crystals ${r.moves ? 'put back on their gear' : 'were already as before'}`, 'ok');
+              Origin.drop('crystals');
+            } else {
+              if (r && r.layout) await Origin.markCrystals(r.layout);
+              notes.push('crystals: ' + ((r && r.message) || 'could not verify the saved layout'));
+            }
+          }
+        }
+      }
+
+      // Sigils have a per-entry journal. Undo is idempotent and returns only the entries that still
+      // need work; write that remainder immediately so a reload never repeats completed moves.
+      o = Origin.get();
+      if (o && (o.moves || []).length) {
+        Prog.at('Sigils · back on their pets');
+        const r = await withTimeout(BuildKit.sigils.undo(o.moves), 240000, { ok: false, message: 'timed out', remaining: o.moves });
+        Origin.setMoves(r && Array.isArray(r.remaining) ? r.remaining : o.moves);
+        if (r && r.released && r.released.length) log(`📌 ${r.released.length} sigil change${r.released.length === 1 ? '' : 's'} were left as newer choices`, 'info');
+        if (!r || r.ok === false) notes.push('sigils: ' + ((r && r.message) || 'could not restore all saved sigils'));
+        else log(`✅ sigils back on their pets (${r.moved || 0} changes)`, 'ok');
+      }
+
+      // A partial restore remains durable. Refresh the comparison points to the exact intermediate
+      // state we left, then retry with bounded exponential backoff instead of pausing forever.
+      o = Origin.get();
+      if (o && notes.length) {
+        const o2 = originStore.get();
+        if (o2) {
+          const sig = notes.join('|'), tries = o2.failSig === sig ? (o2.failN || 0) + 1 : 1;
+          const delay = Math.min(30 * 60 * 1000, 15000 * Math.pow(2, Math.min(tries - 1, 7)));
+          o2.failSig = sig; o2.failN = tries; o2.retryAt = Date.now() + delay; o2.paused = false;
+          originStore.set(o2); UI.dirty();
+          log(`⚠️ not everything went back: ${esc(notes.join(' · '))} — still saved; will retry in ${fmtDur(delay)}`, 'warn');
+        }
+        return { ok: false, message: notes.join('; ') };
+      }
+      if (Origin.get()) {
+        // No explicit failure text should be interpreted as success while a component is pending.
+        const pending = Origin.get(), parts = [pending.sel ? 'gear + pets' : '', pending.crystals ? 'crystals' : '', (pending.moves || []).length ? 'sigils' : ''].filter(Boolean);
+        const message = 'still restoring ' + parts.join(', ');
+        const sig = message, tries = pending.failSig === sig ? (pending.failN || 0) + 1 : 1;
+        const delay = Math.min(30 * 60 * 1000, 15000 * Math.pow(2, Math.min(tries - 1, 7)));
+        pending.failSig = sig; pending.failN = tries; pending.retryAt = Date.now() + delay; originStore.set(pending); UI.dirty();
+        log(`⚠️ ${esc(message)} — will retry in ${fmtDur(delay)}`, 'warn');
+        return { ok: false, message };
       }
       Object.keys(applied).forEach((k) => delete applied[k]); buildEpoch++;
-      if (notes.length) {
-        try { await Origin.markLeft(o.probe); await Origin.markCrystals(); } catch (_) { /* */ }   // what is on now is what WE left (part of the way back): the retry compares against that, not against the old state
-        const o2 = Origin.get(), sig = notes.join('|'); let tries = 1;
-        if (o2) { tries = o2.failSig === sig ? (o2.failN || 0) + 1 : 1; o2.failSig = sig; o2.failN = tries; if (tries < 3) o2.paused = false; originStore.set(o2); }
-        log(`⚠️ not everything went back: ${esc(notes.join(' · '))} — it is still remembered${tries >= 3 ? '; automatic retries stop here, use Restore to try again' : ' (try ' + tries + '/3)'}`, 'warn'); return { ok: false, message: notes.join('; ') };
-      }
-      Origin.clear(); try { await syncMe(); } catch (_) { /* */ } Me.statsAt = 0;
+      try { await syncMe(); } catch (_) { /* */ } Me.statsAt = 0;
+      UI.dirty();
       return { ok: true, message: 'your build is back' };
-    } catch (e) { log('⚠️ restore: ' + esc((e && e.message) || String(e)), 'warn'); return { ok: false, message: (e && e.message) || String(e) }; }
-    finally { ensuring = false; ownUntil = Date.now() + 2500; Prog.end(); }
+    } catch (e) {
+      const message = (e && e.message) || String(e), left = originStore.get();
+      if (left) {
+        const tries = (left.failN || 0) + 1, delay = Math.min(30 * 60 * 1000, 15000 * Math.pow(2, Math.min(tries - 1, 7)));
+        left.failN = tries; left.failSig = message; left.retryAt = Date.now() + delay; left.paused = false;
+        originStore.set(left); UI.dirty();
+      }
+      log('⚠️ restore: ' + esc(message) + ' — the saved build is retained for retry', 'warn');
+      return { ok: false, message };
+    } finally { ensuring = false; ownUntil = Date.now() + 2500; Prog.end(); }
   }
   // Someone else changed the build (a human preset click, another tab, the engine): what this tab remembers applying may be stale.
   // Which memos an owner can invalidate; an unknown owner clears everything.
@@ -2676,7 +2928,7 @@ const Engine = (() => {
         await sleepLive(tk, wait); return;
       }
       case 'duel-phase': {
-        log(`⚔️ ${esc(t.name)} requires a Phase Duel`, 'warn');
+        log(`⚔️ ${esc(t.name)} requires a Phase Duel`, cfg.autoDuel && Kernel.isOn('duels') && Duels.fight ? 'info' : 'warn');
         const now = Date.now();
         Board.patch(low, { needsDuel: true, needsDuelAt: now, duelRetryAt: now + 60000 });
         if (cfg.autoDuel && Kernel.isOn('duels') && Duels.fight) {
@@ -5496,7 +5748,7 @@ Kernel.register({ id: 'cubefast', name: 'Cube fast run', icon: '⏰', every: () 
 const Panel = (() => {
   const { h, btn } = Core.ui;
   const TABS = [['home', 'Overview', '🏠'], ['tasks', 'Tasks', '✅'], ['bosses', 'Bosses', '👹'], ['loot', 'Loot', '🪦'], ['settings', 'Settings', '⚙️'], ['activity', 'Activity', '📜']];
-  const DIRTY_TAB = { status: 'home', tasks: 'tasks', log: 'activity', diag: 'activity', loot: 'loot', relics: 'bosses' };   // 'scan' repaints only the strip
+  const DIRTY_TAB = { status: 'home', tasks: 'tasks', log: 'activity', diag: 'activity', loot: 'loot', relics: 'bosses', origin: 'bosses' };   // 'scan' repaints only the strip
   const uiStore = Core.store(ID + '-ui', { def: { tab: 'home', open: {}, filter: '', bsec: 'waves' } });
   const ui = Object.assign({ tab: 'home', open: {}, filter: '', bsec: 'waves' }, uiStore.get() || {}); if (!ui.open || typeof ui.open !== 'object') ui.open = {};
   const saveUi = () => uiStore.set(ui);
@@ -5852,9 +6104,10 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 .ma-lp{display:flex;align-items:center;gap:8px;margin:0 0 9px}.ma-lp .ma-chips{flex:1;min-width:0}
 .ma-lsw{display:inline-flex;align-items:center;gap:7px;flex:0 0 auto;font:700 12px Arial,sans-serif;color:#cfd8f7;cursor:pointer;white-space:nowrap}
 .ma-sv{width:9px;height:9px;background:currentColor;display:inline-block;flex:none}.ma-sv.i{color:#8b97bd;border-radius:50%}.ma-sv.o{color:#4cd68d;border-radius:50%}.ma-sv.w{color:#e3b341;transform:rotate(45deg)}.ma-sv.e{color:#e5484d;border-radius:2px}
-.ma-lr{display:grid;grid-template-columns:12px 56px minmax(0,1fr) auto;grid-template-areas:"g t m n";gap:2px 8px;align-items:center;padding:6px 6px 6px 8px;border-top:1px solid #1f2945;font:12.5px/1.4 Arial,sans-serif;color:#d5def8;cursor:pointer;margin:0 -10px;padding-left:18px;padding-right:16px}
-.ma-lr.ac{grid-template-columns:12px 56px 78px minmax(0,1fr) auto;grid-template-areas:"g t a m n"}
-.ma-lr>.ma-sv,.ma-lr>.ma-ch2{grid-area:g}.ma-lr>.ma-lt{grid-area:t}.ma-lr>.ma-lac{grid-area:a}.ma-lr>.ma-lm{grid-area:m;min-width:0;overflow-wrap:anywhere}.ma-lr>.ma-ln{grid-area:n}
+.ma-lr{display:grid;grid-template-columns:56px minmax(0,1fr) auto;grid-template-areas:"t m n";gap:2px 8px;align-items:center;padding:6px 6px 6px 8px;border-top:1px solid #1f2945;font:12.5px/1.4 Arial,sans-serif;color:#d5def8;cursor:default;margin:0 -10px;padding-left:18px;padding-right:16px}
+.ma-lr.go{cursor:pointer}
+.ma-lr.ac{grid-template-columns:56px 78px minmax(0,1fr) auto;grid-template-areas:"t a m n"}
+.ma-lr>.ma-lt{grid-area:t}.ma-lr>.ma-lac{grid-area:a}.ma-lr>.ma-lm{grid-area:m;min-width:0;overflow-wrap:anywhere}.ma-lr>.ma-ln{grid-area:n}
 .ma-lday+.ma-lr,.ma-lnew+.ma-lr,.ma-more+.ma-lday+.ma-lr,.ma-lday+.ma-lfw>.ma-lr{border-top:0}
 .ma-lr:hover{background:rgba(110,168,255,.07)}
 .ma-lr.warn{background:rgba(227,179,65,.10);box-shadow:inset 3px 0 0 #e3b341}.ma-lr.err{background:rgba(229,72,77,.12);box-shadow:inset 3px 0 0 #e5484d}
@@ -5866,8 +6119,8 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 .ma-ad{width:8px;height:8px;border-radius:50%;display:inline-block}.ma-ad.hol{border:1.5px solid #8b97bd;background:none;width:9px;height:9px;box-sizing:border-box}
 .ma-dots{display:inline-flex}.ma-dots .ma-ad{margin-left:-2px;box-shadow:0 0 0 1.5px #0d1322}.ma-dots .ma-ad:first-child{margin-left:0}
 .ma-ln{font-style:normal;background:#1f2b52;border-radius:99px;padding:0 7px;font:800 11px Arial,sans-serif;color:#a9b6e6;white-space:nowrap}
-.ma-lr.ma-lf{background:#1b2850;box-shadow:inset 0 0 0 1px #3a4b86;border-top:0;border-radius:9px;margin:4px -4px;padding:6px 10px;grid-template-columns:12px 56px minmax(0,1fr)}
-.ma-lr.ma-lf.ac{grid-template-columns:12px 56px 78px minmax(0,1fr)}.ma-lr.ma-lf:hover{background:#243367}
+.ma-lr.ma-lf{background:#1b2850;box-shadow:inset 0 0 0 1px #3a4b86;border-top:0;border-radius:9px;margin:4px -4px;padding:6px 10px;grid-template-columns:12px 56px minmax(0,1fr);grid-template-areas:"g t m"}
+.ma-lr.ma-lf.ac{grid-template-columns:12px 56px 78px minmax(0,1fr);grid-template-areas:"g t a m"}.ma-lr>.ma-ch2{grid-area:g}.ma-lr.ma-lf:hover{background:#243367}
 .ma-ch2{font-style:normal;color:#9fb0e6;font-size:11px;line-height:1}
 .ma-lfw>.ma-lr:not(.ma-lf){margin-left:6px}
 .ma-lday{padding:9px 0 3px;font:800 10.5px Arial,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#7f8bb0}
@@ -5900,8 +6153,10 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 .ma-tabs.fl.fr{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%)}
 @container act (max-width:470px){
  .ma-lx,.ma-lcl,.ma-lp>.ma-lsw{display:none}.ma-lmb{display:inline-flex}
- .ma-lr,.ma-lr.ac{grid-template-columns:12px auto minmax(0,1fr) auto;grid-template-areas:"g t a n" ". m m m";row-gap:1px;padding-top:7px;padding-bottom:7px}
- .ma-lr.ma-lf,.ma-lr.ma-lf.ac{grid-template-columns:12px auto minmax(0,1fr);grid-template-areas:"g t a" ". m m"}
+ .ma-lr,.ma-lr.ac{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"t a n" ". m m";row-gap:1px;padding-top:7px;padding-bottom:7px}
+ .ma-lr:not(.ac){grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"t m n"}
+ .ma-lr.ma-lf{grid-template-columns:12px auto minmax(0,1fr);grid-template-areas:"g t m"}
+ .ma-lr.ma-lf.ac{grid-template-columns:12px auto 78px minmax(0,1fr);grid-template-areas:"g t a m"}
  .ma-lp .ma-chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.ma-lp .ma-chips::-webkit-scrollbar{display:none}.ma-chip{flex:0 0 auto}
  .ma-att-h small{display:none}.ma-att-r .ma-lt{display:none}
  .ma-lact{padding-left:20px}
@@ -6267,11 +6522,11 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   const UIM = { menu: false, note: '', t: 0 };
   const noteFor = (res, pid) => (res && res.ok !== false ? '' : res && res.reason === 'frame-failed' ? 'Could not start ' + Accts.nameOf(pid) + ' inside this tab.' : res && res.reason === 'live-in-your-tab' ? Accts.nameOf(pid) + ' is already open in another normal tab of yours: switch to that tab.' : 'Could not open ' + Accts.nameOf(pid) + '.');
   function say(msg) { UIM.note = msg; clearTimeout(UIM.t); if (msg) UIM.t = setTimeout(() => { UIM.note = ''; draw(); }, 7000); }
-  function openAcct(pid) { let res = null; try { res = Accts.openRunner(pid); } catch (_) { res = { ok: false, reason: 'error' }; } UIM.menu = false; say(noteFor(res || { ok: false }, pid) || (res && res.fresh ? Accts.nameOf(pid) + ' started: it runs inside this tab (nothing opens).' : Accts.nameOf(pid) + ' already runs inside this tab.')); draw(); }
-  const accDot = (r) => (r.self ? (Run.wanted() ? 'running' : '') : !r.open ? 'none' : /FIGHT|RUN|DUEL|SCAN|GRAVE|SWITCH|PLAN|FARM/.test(r.state || '') ? 'running' : r.auto ? 'waiting' : '');
+  function openAcct(pid) { let res = null; try { res = Accts.openRunner(pid); } catch (_) { res = { ok: false, reason: 'error' }; } UIM.menu = false; say(noteFor(res || { ok: false }, pid)); draw(); }
+  const accDot = (r) => (r.self ? (Run.wanted() ? 'running' : '') : !r.open ? (r.auto || r.framePending ? 'waiting' : 'none') : /FIGHT|RUN|DUEL|SCAN|GRAVE|SWITCH|PLAN|FARM/.test(r.state || '') ? 'running' : r.auto ? 'waiting' : '');
   // one short status line per account (the dropdown and the Accounts card share it)
   function acctLine(r) {
-    if (!r.self && !r.open) return 'Not running';
+    if (!r.self && !r.open) return r.framePending ? 'Starting…' : r.auto ? 'Auto on · starting runner' : 'Not running';
     if (r.sess === 'signedout') return 'Signed out · resumes by itself';
     if (r.sess) return 'Paused · ' + r.sess;
     if (r.boss) return 'Attacking ' + r.boss + ' · ' + r.pct + '%';
@@ -6336,7 +6591,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     if (rows.length < 2 && !rows.some((r) => r.runner)) return null;
     const on = rows.filter((r) => r.auto).length;
     const sum = h('span', { class: 'ma-acc-sum' }, rows.map((r) => h('i', { class: 'ma-dot ' + accDot(r) })), h('span', {}, `${on} of ${rows.length} auto on`));
-    const tags = (r) => [r.self ? h('i', { class: 'ma-tag me' }, 'this tab') : r.open ? h('i', { class: 'ma-tag' }, r.runner ? 'in this tab' : 'open tab') : null, r.self ? h('i', { class: 'ma-tag' }, 'viewing') : null];
+    const tags = (r) => [r.self ? h('i', { class: 'ma-tag me' }, 'this tab') : r.open ? h('i', { class: 'ma-tag' }, r.frame ? 'in this tab' : r.runner ? 'runner tab' : 'open tab') : null, r.self ? h('i', { class: 'ma-tag' }, 'viewing') : null];
     return fold('ov:accounts', true, ['👥 Accounts'], () => [
       ...rows.map((r) => h('div', { class: 'ma-q ma-ar' + (r.self ? ' self' : ''), 'data-pid': r.pid, title: r.self ? null : 'Start ' + r.name + ' (runs inside this tab)', onclick: r.self ? null : () => openAcct(r.pid) },
         h('span', { class: 'ma-ico' }, h('i', { class: 'ma-dot ' + accDot(r) })),
@@ -6581,16 +6836,19 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
    * The default gear / crystal / pet presets, plus one 🤖 Auto best button (top right): the engine picks gear + pets for each boss, crystals and
    * sigils follow. Fewest build changes and putting your build back are always on. "Apply to several bosses" opens the tick-and-apply bar. */
   const ageTxt = (t) => { const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
-  let restoring = false, restoreMsg = '';
+  let restoring = false, restoreMsg = '', restoreMsgAt = 0;
   function originRow() {
-    const o = Presets.origin.get(); if (!o) return null;
+    const o = Presets.origin.get();
+    if (!o) { restoreMsg = ''; restoreMsgAt = 0; return null; }
+    if (restoreMsgAt && restoreMsgAt !== o.at) { restoreMsg = ''; restoreMsgAt = 0; }  // a later build gets a fresh message, never an old restore result
     const parts = [o.sel ? 'gear + pets' : '', o.crystals ? 'crystals' : '', (o.moves || []).length ? 'sigils' : ''].filter(Boolean).join(', ');
+    const retry = Number(o.retryAt || 0) > Date.now() ? 'automatic retry scheduled' : 'automatic restore pending';
     return h('div', { class: 'ma-origin' },
       h('div', { class: 'ma-origin-r' },
-        h('div', { class: 'ma-origin-t' }, h('b', {}, '📌 Saved build'), h('small', {}, `${ageTxt(o.at)} · before ${o.boss || 'the first boss'} · ${parts || 'nothing readable'}`)),
+        h('div', { class: 'ma-origin-t' }, h('b', {}, '📌 Saved build'), h('small', {}, `${ageTxt(o.at)} · before ${o.boss || 'the first boss'} · ${parts} · ${retry}`)),
         h('div', { class: 'ma-origin-b' },
-          btn(restoring ? 'Restoring…' : '↩ Restore', 'success', () => { if (restoring) return; restoring = true; restoreMsg = ''; draw(); Presets.restore('you asked').then((r) => { restoreMsg = r.ok ? '✅ ' + r.message : '⚠️ ' + r.message; }).finally(() => { restoring = false; draw(); }); }),
-          h('button', { type: 'button', class: 'ma-link', title: 'Throw the saved build away: it will not be put back', onclick: () => { Presets.origin.clear(); restoreMsg = ''; draw(); } }, 'Forget'))),
+          btn(restoring ? 'Restoring…' : '↩ Restore', 'success', () => { if (restoring) return; restoring = true; restoreMsg = ''; restoreMsgAt = o.at; draw(); Presets.restore('you asked').then((r) => { restoreMsg = r.ok ? '✅ ' + r.message : '⚠️ ' + r.message; }).finally(() => { restoring = false; draw(); }); }),
+          h('button', { type: 'button', class: 'ma-link', title: 'Throw the saved build away: it will not be put back', onclick: () => { Presets.origin.clear(); restoreMsg = ''; restoreMsgAt = 0; draw(); } }, 'Forget'))),
       restoreMsg ? h('div', { class: 'ma-note', style: { margin: '6px 0 0' } }, restoreMsg) : null);
   }
   function loadoutPanel() {
@@ -7126,7 +7384,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   const LOG_PAGE = 200, DAY = 864e5;
   const PAL = ['#7b8cff', '#b585f0', '#4cc3e6', '#f07ac0', '#4cd68d', '#f5b24b'];       // an account's colour = its fixed place in this list (ui.pal), the same in every tab
   for (const k of ['pal', 'seen', 'dis']) if (!ui[k] || typeof ui[k] !== 'object') ui[k] = {};
-  const LV = { visit: 0, q: '', lim: LOG_PAGE, acc: 'me', menu: '', sel: '', open: new Set(), paused: false, pauseAt: 0, newN: 0, att: false, jump: '', copied: '', total: 0 };   // acc: 'me' (this account), an account's player id, or 'all'
+  const LV = { visit: 0, q: '', lim: LOG_PAGE, acc: 'me', menu: '', sel: '', open: new Set(), paused: false, pauseAt: 0, newN: 0, att: false, jump: '', total: 0 };   // acc: 'me' (this account), an account's player id, or 'all'
   const strip = (m) => unesc(String(m).replace(/<[^>]+>/g, ''));
   const logDay = (at) => { if (!at) return ''; const d = new Date(at), n = new Date(), y = new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1); return d.toDateString() === n.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
   const cubeLogCap = () => { try { return Core.cap('cube.log.get'); } catch (_) { return null; } };
@@ -7239,6 +7497,9 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   }
 
   /* warnings and errors of the last 24 h on every known account: one entry per distinct line (repeats add up), minus what was dismissed since it last happened */
+  // Old builds logged these self-handled phase-duel transitions as warnings. Keep them
+  // in the Activity stream, but don't pin them as user-attention items after an upgrade.
+  const SELF_HEALING = /requires a Phase Duel$|Phase Duel lost — retrying|Phase Duel for .* not won — retrying/;
   function issues() {
     const cut = Date.now() - DAY, out = [];
     for (const a of Accts.brief()) {
@@ -7247,6 +7508,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
         const r = rows[i]; if (!r) continue;
         if (r.at && r.at < cut) break;                              // the log is in time order: everything before this is older
         if (r.k !== 'warn' && r.k !== 'err') continue;
+        if (SELF_HEALING.test(strip(r.b || r.m))) continue;
         const base = String(r.b || r.m), key = a.pid + '|' + r.k + '|' + base, e = by.get(key);
         if (e) e.n += r.n || 1; else by.set(key, { key, pid: a.pid, a: a.name, k: r.k, at: r.at || 0, n: r.n || 1, r, rk: rowKey(r, a.pid) });
       }
@@ -7264,11 +7526,6 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   const nearEnd = (b) => b.scrollTop + b.clientHeight >= b.scrollHeight - 30;
   const clock = (t) => String(t || '').slice(0, 5);
   const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
-  function copyText(txt, key) {
-    const done = () => { LV.copied = key; refill(); setTimeout(() => { if (LV.copied === key) { LV.copied = ''; refill(); } }, 1500); };
-    try { navigator.clipboard.writeText(txt).then(done, () => fallbackCopy(txt, done)); } catch (_) { fallbackCopy(txt, done); }
-  }
-  function fallbackCopy(txt, done) { try { const ta = h('textarea', { style: { position: 'fixed', opacity: '0' } }); ta.value = txt; document.body.append(ta); ta.select(); document.execCommand('copy'); ta.remove(); done(); } catch (_) { /* */ } }
   function jumpTo(key, at) {                                         // clear the search and the filter, load back far enough, open the fold that holds the line, scroll to it
     LV.q = ''; cfg.logFilter = 'all'; saveCfg(); LV.menu = ''; LV.sel = ''; LV.jump = key; LV.att = false;
     LV.lim = Math.max(LOG_PAGE, stream(true).rows.filter((x) => x.at >= at).length + 40); LV.paused = true; LV.pauseAt = Date.now(); draw();
@@ -7281,19 +7538,17 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   function loadOlder() { const b = root && root.querySelector('.ma-log'); if (!b) return; const below = b.scrollHeight - b.scrollTop; LV.lim += LOG_PAGE; if (!LV.paused) { LV.paused = true; LV.pauseAt = Date.now(); } refill(); b.scrollTop = b.scrollHeight - below; }
 
   function rowNode(x, multi) {
-    const sel = LV.sel === x.key, tip = x.at ? new Date(x.at).toLocaleString() + ' (your browser clock)' : 'your browser clock';
-    return h('div', { class: 'ma-lr ' + x.k + (multi ? ' ac' : '') + (x.skip ? ' sk' : '') + (x.off ? ' off' : '') + (sel ? ' sel' : ''), 'data-rk': x.key, onclick: () => { LV.sel = sel ? '' : x.key; refill(); } },
-      h('i', { class: 'ma-sv ' + (GLYPH[x.k] || 'i') }), h('b', { class: 'ma-lt', title: tip }, x.t),
+    const mine = x.pid === Accts.mine(), sel = LV.sel === x.key, canStart = !mine;
+    const tip = x.at ? new Date(x.at).toLocaleString() + ' (your browser clock)' : 'your browser clock';
+    return h('div', { class: 'ma-lr ' + x.k + (canStart ? ' go' : '') + (multi ? ' ac' : '') + (x.skip ? ' sk' : '') + (x.off ? ' off' : '') + (sel ? ' sel' : ''), 'data-rk': x.key, onclick: canStart ? () => { LV.sel = sel ? '' : x.key; refill(); } : null },
+      h('b', { class: 'ma-lt', title: tip }, x.t),
       multi ? h('span', { class: 'ma-lac', title: x.a }, h('i', { class: 'ma-ad', style: { background: colorOf(x.pid) } }), x.a) : null,
       h('span', { class: 'ma-lm' }, x.skip ? h('i', { class: 'ma-src' }, 'Skip') : null, x.cube ? h('i', { class: 'ma-src ' + x.src }, CUBE_SRC[x.src] || x.src) : null, plain(x.r)),
       x.n > 1 ? h('span', { class: 'ma-ln' }, '×' + x.n) : null);
   }
-  function actionsNode(x, multi) {
-    const mine = x.pid === Accts.mine();
-    return h('div', { class: 'ma-lact' },
-      h('button', { type: 'button', class: 'ma-lab', onclick: (e) => { stop(e); copyText(x.t + (multi ? ' ' + x.a : '') + ' ' + plain(x.r), x.key); } }, LV.copied === x.key ? 'Copied' : 'Copy line'),
-      h('button', { type: 'button', class: 'ma-lab', onclick: (e) => { stop(e); jumpTo(x.key, x.at); } }, 'Show in context'),
-      mine ? null : h('button', { type: 'button', class: 'ma-lab', onclick: (e) => { stop(e); openAcct(x.pid); } }, 'Start ' + x.a + ' ›'));
+  function actionsNode(x) {
+    return x.pid === Accts.mine() ? null : h('div', { class: 'ma-lact' },
+      h('button', { type: 'button', class: 'ma-lab', onclick: (e) => { stop(e); openAcct(x.pid); } }, 'Start ' + x.a + ' ›'));
   }
   function foldNode(fx, multi) {
     const open = LV.open.has(fx.key) || fx.items.some((i) => i.key === LV.jump);
@@ -7302,7 +7557,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
       h('div', { class: 'ma-lr ma-lf' + (multi ? ' ac' : '') + (fx.off ? ' off' : ''), 'data-rk': fx.key, onclick: () => { if (open) LV.open.delete(fx.key); else LV.open.add(fx.key); refill(); } },
         h('i', { class: 'ma-ch2' }, open ? '▾' : '▸'), h('b', { class: 'ma-lt' }, clock(fx.t)),
         multi ? h('span', { class: 'ma-lac', title: fx.a }, h('i', { class: 'ma-ad', style: { background: colorOf(fx.pid) } }), fx.a) : null, h('span', { class: 'ma-lm' }, sum)),
-      open ? fx.items.flatMap((i) => [rowNode(i, multi), LV.sel === i.key ? actionsNode(i, multi) : null]) : null);   // (flatMap: Core.h flattens one level only, a list of pairs would turn into text)
+      open ? fx.items.flatMap((i) => [rowNode(i, multi), LV.sel === i.key ? actionsNode(i) : null]) : null);   // (flatMap: Core.h flattens one level only, a list of pairs would turn into text)
   }
   function listNodes(res) {
     const kids = [], rows = foldRows(res.rows), multi = res.multi && res.pids.length > 1, seen = res.pids.length === 1 && !LV.q ? ui.seen[res.pids[0]] || 0 : 0;
@@ -7312,7 +7567,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     rows.forEach((x, i) => {
       const d = logDay(x.at); if (d && d !== day) { day = d; kids.push(h('div', { class: 'ma-lday' }, d)); }
       if (!marked && x.at > seen && (i > 0 || res.more > 0)) { marked = true; kids.push(h('div', { class: 'ma-lnew' }, h('span', {}, `New since ${new Date(seen).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · ${plural(fresh, 'line')}`), h('button', { type: 'button', class: 'ma-llk', onclick: () => { markSeen(res.pids); draw(); } }, 'Mark seen'))); }
-      if (x.fold) kids.push(foldNode(x, multi)); else { kids.push(rowNode(x, multi)); if (LV.sel === x.key) kids.push(actionsNode(x, multi)); }
+      if (x.fold) kids.push(foldNode(x, multi)); else { kids.push(rowNode(x, multi)); if (LV.sel === x.key) kids.push(actionsNode(x)); }
     });
     if (!rows.length) kids.push(h('div', { class: 'ma-empty' }, LV.q ? `No line matches “${LV.q.trim()}”${res.f !== 'all' ? ' in ' + FLAB[res.f] : ''}.` : res.f === 'skips' ? 'No skips recorded.' : 'Nothing logged yet.',
       LV.q ? btn('Clear search', 'soft', () => { LV.q = ''; draw(); }) : null));
