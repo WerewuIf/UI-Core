@@ -2880,9 +2880,9 @@
   //   Core.runners.publish({ ...fields })   merge fields into this tab's status (e.g. { auto: true, state: 'RUNNING', line: '...' }) and send it
   //   Core.runners.list()       -> [{ pid, tab, realm, self, age, data }]  tabs heard from in the last 30 s (this tab included once it published)
   //   Core.runners.get(pid)     -> the freshest entry for that account, preferring its runner tab over a normal tab
-  //   Core.runners.open(pid, { path, force })  open (or re-focus) that account's runner tab; refuses with reason 'live-in-your-tab' when the
+  //   Core.runners.open(pid, { path, force })  start that account's runner as a hidden frame inside THIS tab (no new browser tab); refuses with reason 'live-in-your-tab' when the
   //                                            tab you are looking at IS that account, because two tabs would both drive it
-  //   Core.runners.close(pid)   ask that account's runner tab to close itself (a tab can only close what it opened)
+  //   Core.runners.close(pid)   remove that account's runner frame (and ask a runner that is a tab of its own to close)
   //   Core.on('runners:change', list => ...)
   const realm = (() => {
     const origin = () => root.location.origin;
@@ -2935,20 +2935,33 @@
       const mineRows = rows().filter((r) => String(r.pid) === String(pid));
       return mineRows.sort((a, b) => (b.realm - a.realm) || (a.age - b.age))[0] || null;
     };
+    /* A runner lives INSIDE the tab you are using: a hidden, same-origin frame that loads the runner stub (so the loader, runner-boot.js and the addons start in it
+     * as their own page, with that account's cookie jar). No browser tab is opened. A frame asked for by another runner is created in the top page, so they
+     * all sit side by side in the one tab. Reloading the tab ends them; the Automator opens the ones that are switched on again when it starts. */
+    const host = () => { try { if (root.top && root.top !== root && root.top.document) return root.top; } catch (_) { /* cross-origin: stay here */ } return root; };
+    const frameOf = (pid) => { try { return host().document.getElementById('core-runner-' + pid); } catch (_) { return null; } };
     function open(pid, o = {}) {
       pid = String(pid);
       const live = rows().find((r) => !r.realm && String(r.pid) === pid);
       if (!o.force && (live || (!REALM && player.id() === pid))) return { ok: false, reason: 'live-in-your-tab' };
-      const name = 'core-runner-' + pid;
-      let w = null;
-      try { w = root.open('', name); } catch (_) { /* popup blocked */ }
-      if (!w) return { ok: false, reason: 'popup-blocked' };
-      let blank = true; try { blank = w.location.href === 'about:blank'; } catch (_) { blank = false; }
-      if (blank) w.location.href = realm.url(pid, o.path);
-      else { try { w.focus(); } catch (_) { /* */ } }
-      return { ok: true, fresh: blank };
+      const h = host(), d = h.document;
+      const old = frameOf(pid);
+      if (old && old.isConnected && !o.force) return { ok: true, fresh: false };
+      if (old) { try { old.remove(); } catch (_) { /* */ } }
+      let f = null;
+      try {
+        f = d.createElement('iframe');
+        f.id = 'core-runner-' + pid; f.name = f.id; f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1; f.title = 'Runner ' + pid;
+        f.style.cssText = 'position:fixed;left:-10000px;top:0;width:1280px;height:900px;border:0;opacity:0;pointer-events:none;';   // off screen but laid out (the game page is read by its layout)
+        f.src = realm.url(pid, o.path);
+        (d.body || d.documentElement).appendChild(f);
+      } catch (_) { return { ok: false, reason: 'frame-failed' }; }
+      return { ok: true, fresh: true };
     }
-    const close = (pid) => { post(msg('close', { pid: String(pid) })); };
+    const close = (pid) => {
+      const f = frameOf(String(pid)); if (f) { try { f.remove(); } catch (_) { /* */ } }
+      post(msg('close', { pid: String(pid) }));                    // a runner that is still a tab of its own (opened by an older version) closes itself
+    };
     return { publish, list: rows, get: pick, open, close, ttl: TTL };
   })();
 
