@@ -301,6 +301,18 @@ const Accts = (() => {
   // the account the user's own (non-runner) tab is signed in as: from here when this IS that tab, else from the first normal tab that announced itself
   const nativePid = () => { if (!(Core.realm && Core.realm.active)) return mine(); const e = ((Core.runners && Core.runners.list && Core.runners.list()) || []).find((r) => !r.realm); return e ? String(e.pid) : ''; };
   const openRunner = (pid) => (Core.runners && Core.runners.open ? Core.runners.open(pid, { path: '/stats.php' }) : null);
+  // the hidden frames end with the tab: when this tab starts, the accounts whose Auto is on get theirs back (one every 3 s, so they do not all scan at once)
+  setTimeout(() => {
+    try {
+      if (Core.realm && Core.realm.active) return;
+      const me = mine(); let i = 0;
+      for (const x of known()) {
+        if (x.pid === me) continue;
+        let on = false; try { on = !!((Core.store.at(x.pid, ID + '-state', { def: {} }).get() || {}).run); } catch (_) { /* */ }
+        if (on && !(Core.runners && Core.runners.get && Core.runners.get(x.pid))) setTimeout(() => { try { if (!(Core.runners.get && Core.runners.get(x.pid))) Core.runners.open(x.pid, { path: '/stats.php' }); } catch (_) { /* */ } }, 3000 * i++);
+      }
+    } catch (_) { /* */ }
+  }, 7000);
   const closeRunner = (pid) => { if (Core.runners && Core.runners.close) Core.runners.close(pid); };
   return { list, brief, setAuto, openRunner, closeRunner, mine, nameOf, nativePid };
 })();
@@ -6250,16 +6262,16 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     const pct = known && max > 0 ? Math.min(100, cur / max * 100) : 0;
     return h('div', { class: 'ma-meter ' + cls }, h('div', { class: 'ma-meter-top' }, h('span', {}, label), h('b', {}, known ? (txt || `${fmtNum(cur)} / ${fmtNum(max)}`) : '—')), h('div', { class: 'ma-bar' }, h('i', { style: { width: pct.toFixed(1) + '%' } })));
   };
-  /* ---- account dropdown (top of the panel) + opening another account's panel. That panel lives in ITS runner tab (the Automator's own config is
-   * not re-scoped), so "switch to this account" = open or focus its runner tab. ---- */
+  /* ---- account dropdown (top of the panel). Another account runs in a hidden frame INSIDE this tab (Core.runners.open: no browser tab is opened); picking it here starts that
+   * frame when it is not running and says so. Its status (state, boss, last line) is on the Accounts card. ---- */
   const UIM = { menu: false, note: '', t: 0 };
-  const noteFor = (res, pid) => (res && res.ok !== false ? '' : res && res.reason === 'popup-blocked' ? 'Your browser blocked the new tab. Allow pop-ups for this site and try again.' : res && res.reason === 'live-in-your-tab' ? Accts.nameOf(pid) + ' is already open in another normal tab of yours: switch to that tab.' : 'Could not open ' + Accts.nameOf(pid) + '.');
+  const noteFor = (res, pid) => (res && res.ok !== false ? '' : res && res.reason === 'frame-failed' ? 'Could not start ' + Accts.nameOf(pid) + ' inside this tab.' : res && res.reason === 'live-in-your-tab' ? Accts.nameOf(pid) + ' is already open in another normal tab of yours: switch to that tab.' : 'Could not open ' + Accts.nameOf(pid) + '.');
   function say(msg) { UIM.note = msg; clearTimeout(UIM.t); if (msg) UIM.t = setTimeout(() => { UIM.note = ''; draw(); }, 7000); }
-  function openAcct(pid) { let res = null; try { res = Accts.openRunner(pid); } catch (_) { res = { ok: false, reason: 'error' }; } UIM.menu = false; say(noteFor(res || { ok: false }, pid)); draw(); }
+  function openAcct(pid) { let res = null; try { res = Accts.openRunner(pid); } catch (_) { res = { ok: false, reason: 'error' }; } UIM.menu = false; say(noteFor(res || { ok: false }, pid) || (res && res.fresh ? Accts.nameOf(pid) + ' started: it runs inside this tab (nothing opens).' : Accts.nameOf(pid) + ' already runs inside this tab.')); draw(); }
   const accDot = (r) => (r.self ? (Run.wanted() ? 'running' : '') : !r.open ? 'none' : /FIGHT|RUN|DUEL|SCAN|GRAVE|SWITCH|PLAN|FARM/.test(r.state || '') ? 'running' : r.auto ? 'waiting' : '');
   // one short status line per account (the dropdown and the Accounts card share it)
   function acctLine(r) {
-    if (!r.self && !r.open) return 'No tab open';
+    if (!r.self && !r.open) return 'Not running';
     if (r.sess === 'signedout') return 'Signed out · resumes by itself';
     if (r.sess) return 'Paused · ' + r.sess;
     if (r.boss) return 'Attacking ' + r.boss + ' · ' + r.pct + '%';
@@ -6270,7 +6282,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     if (rows.length < 2) return null;
     const me = rows.find((r) => r.self) || rows[0];
     return h('div', { class: 'ma-acc' },
-      h('button', { type: 'button', class: 'ma-acc-trig', title: 'Another account\'s panel opens in its own runner tab', onclick: () => { UIM.menu = !UIM.menu; draw(); } }, h('i', { class: 'ma-dot ' + accDot(me) }), 'as ' + me.name, h('span', {}, UIM.menu ? '▴' : '▾')),
+      h('button', { type: 'button', class: 'ma-acc-trig', title: 'Another account runs in a hidden frame inside this tab', onclick: () => { UIM.menu = !UIM.menu; draw(); } }, h('i', { class: 'ma-dot ' + accDot(me) }), 'as ' + me.name, h('span', {}, UIM.menu ? '▴' : '▾')),
       UIM.menu ? h('div', { class: 'ma-acc-menu' }, rows.map((r) => h('button', { type: 'button', class: 'ma-acc-it' + (r.self ? ' self' : ''), 'data-pid': r.pid, onclick: () => { if (r.self) { UIM.menu = false; draw(); } else openAcct(r.pid); } },
         h('i', { class: 'ma-dot ' + accDot(r) }), h('span', { class: 'ma-acc-t' }, h('b', {}, r.name), h('small', {}, acctLine(r))), r.self ? h('i', { class: 'ma-tag' }, 'viewing') : null))) : null,
       UIM.note ? h('div', { class: 'ma-alert info ma-acc-note' }, UIM.note) : null);
@@ -6314,19 +6326,19 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
         log('⧉ copied ' + res.groups + ' setting group' + (res.groups === 1 ? '' : 's') + (pull ? ' from ' + esc(Accts.nameOf(srcPid)) + ' into this account' : ' to ' + dsts.map((p) => esc(Accts.nameOf(p))).join(', ')), 'ok');
         CP.open = false; CP.g = {}; say('Copied ' + res.groups + ' setting group' + (res.groups === 1 ? '' : 's') + (res.accounts > 1 ? ' to ' + res.accounts + ' accounts' : '') + '. A runner picks it up by itself.'); draw();
       })),
-      h('div', { class: 'ma-note' }, 'Never copied: sign-in details, player ID, gear / pet / crystal picks and loadouts (they belong to one account\'s items). A runner tab picks the change up by itself.'));
+      h('div', { class: 'ma-note' }, 'Never copied: sign-in details, player ID, gear / pet / crystal picks and loadouts (they belong to one account\'s items). A runner picks the change up by itself.'));
   }
 
   /* Overview: one row per account (this one included): dot, name, tags, what it is doing (the boss and how far it is), a small bar, the Auto switch.
-   * Clicking another account's row opens its runner tab. Hidden when there is only this account and no runner. */
+   * Clicking another account's row starts its runner inside this tab. Hidden when there is only this account and no runner. */
   function accountsCard() {
     let rows = []; try { rows = Accts.list(); } catch (_) { return null; }
     if (rows.length < 2 && !rows.some((r) => r.runner)) return null;
     const on = rows.filter((r) => r.auto).length;
     const sum = h('span', { class: 'ma-acc-sum' }, rows.map((r) => h('i', { class: 'ma-dot ' + accDot(r) })), h('span', {}, `${on} of ${rows.length} auto on`));
-    const tags = (r) => [r.self ? h('i', { class: 'ma-tag me' }, 'this tab') : r.open ? h('i', { class: 'ma-tag' }, r.runner ? 'runner' : 'open tab') : null, r.self ? h('i', { class: 'ma-tag' }, 'viewing') : null];
+    const tags = (r) => [r.self ? h('i', { class: 'ma-tag me' }, 'this tab') : r.open ? h('i', { class: 'ma-tag' }, r.runner ? 'in this tab' : 'open tab') : null, r.self ? h('i', { class: 'ma-tag' }, 'viewing') : null];
     return fold('ov:accounts', true, ['👥 Accounts'], () => [
-      ...rows.map((r) => h('div', { class: 'ma-q ma-ar' + (r.self ? ' self' : ''), 'data-pid': r.pid, title: r.self ? null : 'Open ' + r.name + '\'s panel in its runner tab', onclick: r.self ? null : () => openAcct(r.pid) },
+      ...rows.map((r) => h('div', { class: 'ma-q ma-ar' + (r.self ? ' self' : ''), 'data-pid': r.pid, title: r.self ? null : 'Start ' + r.name + ' (runs inside this tab)', onclick: r.self ? null : () => openAcct(r.pid) },
         h('span', { class: 'ma-ico' }, h('i', { class: 'ma-dot ' + accDot(r) })),
         h('div', { class: 'ma-q-n' }, h('b', {}, r.name, ...tags(r)), h('small', { title: r.line || null }, acctLine(r))),
         h('span', { class: 'ma-ar-bar' }, h('div', { class: 'ma-bar' + (r.boss && r.pct >= 100 ? ' done' : '') }, h('i', { style: { width: (r.boss ? Math.max(0, Math.min(100, r.pct)) : 0) + '%' } }))),
@@ -7281,7 +7293,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     return h('div', { class: 'ma-lact' },
       h('button', { type: 'button', class: 'ma-lab', onclick: (e) => { stop(e); copyText(x.t + (multi ? ' ' + x.a : '') + ' ' + plain(x.r), x.key); } }, LV.copied === x.key ? 'Copied' : 'Copy line'),
       h('button', { type: 'button', class: 'ma-lab', onclick: (e) => { stop(e); jumpTo(x.key, x.at); } }, 'Show in context'),
-      mine ? null : h('button', { type: 'button', class: 'ma-lab', onclick: (e) => { stop(e); openAcct(x.pid); } }, 'Open ' + x.a + '\'s tab ›'));
+      mine ? null : h('button', { type: 'button', class: 'ma-lab', onclick: (e) => { stop(e); openAcct(x.pid); } }, 'Start ' + x.a + ' ›'));
   }
   function foldNode(fx, multi) {
     const open = LV.open.has(fx.key) || fx.items.some((i) => i.key === LV.jump);
