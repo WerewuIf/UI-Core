@@ -39,6 +39,18 @@
     return;
   }
 
+  // Core only ever starts in a real page of the game. A document that is not http(s) (the empty about:blank a frame has before it navigates, srcdoc, blob:) is not
+  // one, and neither is a frame that Core.runners made for ANOTHER account but that was not asked to be a runner (no core_profile in its address): started there, Core
+  // would act as the user's own account inside a frame meant for someone else, and the real runner start would never run. This holds whichever loader version started us.
+  try {
+    const proto = root.location && root.location.protocol, fe = root.frameElement;
+    const runnerFrame = !!(fe && /^core-runner-/.test(String(fe.id || ''))), asked = !!new URLSearchParams(root.location.search).get('core_profile');
+    if ((proto !== 'http:' && proto !== 'https:') || (runnerFrame && !asked)) {
+      try { console.warn('[Core] not starting in this document (' + (proto !== 'http:' && proto !== 'https:' ? 'it is not an http(s) page' : 'a runner frame without core_profile') + ')'); } catch (_) { /* */ }
+      return;
+    }
+  } catch (_) { /* a frame we cannot even look at is not ours either way */ }
+
   const TAB = Math.random().toString(36).slice(2);
 
   // ---- realm: one account's RUNNER tab is  <any page>?core_profile=<pid>  (see GOALS.md) -----------------------------------------------
@@ -2973,6 +2985,8 @@
         return cards.find((card) => card.querySelector('.ma-root')) || null;
       } catch (_) { return null; }
     };
+    const INSPECT_BAR = 'core-runner-inspect-bar', NOT_REPORTING_MS = 60000;
+    const dropInspectBar = () => { try { const b = host().document.getElementById(INSPECT_BAR); if (b) b.remove(); } catch (_) { /* */ } };
     const hRemoveResize = (fn) => { try { host().removeEventListener('resize', fn); } catch (_) { /* */ } };
     function hideView() {
       if (!viewing) return false;
@@ -2986,6 +3000,7 @@
       }
       if (viewing.hostCard && viewing.hostCard.isConnected) viewing.hostCard.style.visibility = viewing.hostVisibility;
       viewing = null;
+      dropInspectBar();
       return true;
     }
     function showAccountFrame(pid, f, h, childCard) {
@@ -3083,6 +3098,15 @@
       let attempts = 0, requested = false;
       const openAddon = () => {
         if (!f.isConnected || f.dataset.coreViewToken !== token) return;
+        // Leave the frame's window alone until the RUNNER inside it has reported (its Core heartbeat names the account and says it is a runner frame). Reading
+        // contentWindow / contentDocument of a frame that has not navigated yet creates the empty about:blank document's script context; whatever is injected
+        // into pages then starts in THAT document (no core_profile in its address, so as the user's own account), the window is reused when the frame navigates,
+        // and the real runner start is never run. The wait is bounded like the rest.
+        if (!rows().some((r) => r.realm && r.frame && String(r.pid) === pid)) {
+          if (++attempts < 360) setTimeout(openAddon, 250);
+          else { if (viewing && viewing.pid === pid) hideView(); try { f.dataset.coreViewError = 'The runner did not report'; } catch (_) { /* */ } try { dispatch('runners:view-failed', { pid, reason: 'not-reporting' }); } catch (_) { /* */ } }
+          return;
+        }
         try {
           const w = f.contentWindow, doc = f.contentDocument || (w && w.document);
           if (o.addon && w && w.__automatorReady && w.Core && w.Core.float && typeof w.Core.float.open === 'function') {
@@ -3104,10 +3128,41 @@
         else {
           if (viewing && viewing.pid === pid) hideView();
           try { f.dataset.coreViewError = 'Automator panel did not become ready'; } catch (_) { /* */ }
+          try { dispatch('runners:view-failed', { pid, reason: 'panel-not-ready' }); } catch (_) { /* */ }
         }
       };
       openAddon();
       return Object.assign({}, res, { viewing: true, pid, pending: !!o.addon });
+    }
+    /* Look at a runner that never reported ("Runner not reporting · click to inspect"). The frame is shown as it is, full-screen, WITHOUT reading its window while it is
+     * still young (see view()), and a small pill at the bottom says what the page is and gives the way back (the account view has no bar; this state has no Automator panel
+     * inside it to switch back from). Restart throws the frame away and starts a fresh runner. */
+    function inspect(pid, o = {}) {
+      pid = String(pid);
+      const h = host(), d = h.document;
+      const res = open(pid, {});
+      if (!res || res.ok === false) return res || { ok: false, reason: 'frame-failed' };
+      const f = frameOf(pid); if (!f) return { ok: false, reason: 'frame-failed' };
+      if (viewing && viewing.pid !== pid) hideView();
+      f.dataset.coreViewBaseStyle = f.dataset.coreRunnerBaseStyle || f.style.cssText;
+      f.dataset.coreViewToken = String(Date.now()) + ':' + pid + ':inspect';       // ends a view() still waiting for this frame
+      showAccountFrame(pid, f, h, null);
+      const age = Math.max(0, Date.now() - (Number(f.dataset.coreRunnerStartedAt) || Date.now()));
+      let seen = 'still starting';
+      if (age >= NOT_REPORTING_MS) {
+        try { const doc = f.contentDocument; const title = String((doc && doc.title) || '').trim(), text = String((doc && doc.body && doc.body.innerText) || '').replace(/\s+/g, ' ').trim().slice(0, 140); seen = (title || text) ? [title, text].filter(Boolean).join(' · ') : 'a blank page'; }
+        catch (_) { seen = 'a page that cannot be read'; }
+      }
+      dropInspectBar();
+      try {
+        const bar = d.createElement('div'); bar.id = INSPECT_BAR;
+        bar.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:2147483647;display:flex;gap:8px;align-items:center;max-width:calc(100vw - 24px);padding:7px 10px;border-radius:999px;background:#10131a;color:#e0e4ff;border:1px solid #3b4a73;font:12.5px system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.5);';
+        const label = d.createElement('span'); label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'; label.textContent = (o.name || 'Account ' + pid) + ' did not report · ' + seen;
+        const mk = (text, fn) => { const b = d.createElement('button'); b.type = 'button'; b.textContent = text; b.style.cssText = 'flex:0 0 auto;cursor:pointer;border:1px solid #3b4a73;background:#1a2036;color:#e0e4ff;border-radius:999px;padding:4px 11px;font:700 12px system-ui,sans-serif;'; b.addEventListener('click', fn); return b; };
+        bar.append(label, mk('← Back', () => { hideView(); }), mk('Restart runner', () => { hideView(); const old = frameOf(pid); if (old) { try { old.remove(); } catch (_) { /* */ } } open(pid, { path: o.path || '/stats.php', force: true }); }));
+        (d.body || d.documentElement).appendChild(bar);
+      } catch (_) { /* no bar: the account row still toggles the view back */ }
+      return { ok: true, inspecting: true, pid, seen };
     }
     const close = (pid) => {
       pid = String(pid);
@@ -3115,7 +3170,7 @@
       const f = frameOf(pid); if (f) { try { f.remove(); } catch (_) { /* */ } }
       post(msg('close', { pid }));                    // a runner that is still a tab of its own (opened by an older version) closes itself
     };
-    return { publish, list: rows, get: pick, open, view, hideView, viewing: () => viewing ? viewing.pid : null, close, ttl: TTL };
+    return { publish, list: rows, get: pick, open, view, inspect, notReportingMs: NOT_REPORTING_MS, hideView, viewing: () => viewing ? viewing.pid : null, close, ttl: TTL };
   })();
 
   /* ================================================== coordination (API 6) === */
@@ -4202,7 +4257,7 @@
 
   /* ------------------------------------------------------------ export --- */
   const Core = {
-    __isCore: true, apiLevel: API, version: '3.23.3', debug: false, tabId: TAB,
+    __isCore: true, apiLevel: API, version: '3.23.4', debug: false, tabId: TAB,
     esc, sleep, debounce, fmt, int, compact, parseNum, parseJson,
     on, off, once, emit,
     state, store, storage, player, realm, runners,
