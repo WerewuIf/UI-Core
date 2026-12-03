@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.18.1',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.0',
   // Offered to other addons through Core capabilities (guides/REFERENCE.md §9, "Capabilities"):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.18.1';
+const ID = 'automator', VERSION = '1.19.0';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -203,7 +203,7 @@ const Log = (() => {
    * shortcut: the whole array is one store value (~250 KB at the cap), rewritten every 8 s; chunked writes if that ever shows up in a profile. */
   const KEEP = 2000, HITS = 300, HIT = { dmg: 1, skill: 1 };
   const cap = (hit, max) => { const n = rows.reduce((a, r) => a + (!!HIT[r.k] === hit), 0); if (n > max) { let d = n - max; rows = rows.filter((r) => !!HIT[r.k] !== hit || d-- <= 0); } };
-  function add(msg, kind, grp) {
+  function add(msg, kind, grp, meta) {
     const k = kindOf(msg, kind), last = rows[rows.length - 1], now = Date.now();
     if (!grp && !HIT[k]) {                                                                 // the same line again (an outage repeats a warning every few minutes, and the tasks alternate): look back over the last rows, bump a counter, move it to the end
       for (let i = rows.length - 1, lo = Math.max(0, rows.length - 12); i >= lo; i--) {
@@ -218,7 +218,7 @@ const Log = (() => {
       rows[rows.length - 1] = Object.assign({}, last, { m: last.m + ' · ' + more, k: (RANK[k] || 0) > (RANK[last.k] || 0) ? k : last.k });   // a new object: the open panel redraws instead of appending
       dirty = true; if (!timer) timer = setTimeout(flush, 8000); UI.dirty('log'); return;
     }
-    rows.push({ t: ts(), at: now, g: grp || '', k, m: String(msg) });
+    rows.push(Object.assign({ t: ts(), at: now, g: grp || '', k, m: String(msg) }, meta && meta.bn ? { bn: String(meta.bn), bp: Number(meta.bp) } : null));   // bn / bp: the boss and how much of its cap is left, kept as fields so the Activity fold never reads them back out of the text
     cap(true, HITS); cap(false, KEEP);
     dirty = true; if (!timer) timer = setTimeout(flush, 8000);
     UI.dirty('log');
@@ -230,7 +230,7 @@ const Log = (() => {
   window.addEventListener('beforeunload', flush);
   return { add, clear, all, flush };
 })();
-const log = (m, k, g) => Log.add(m, k, g);   // g = a group name: lines of one group that follow each other within 45 s become ONE row
+const log = (m, k, g, meta) => Log.add(m, k, g, meta);   // g = a group name: lines of one group that follow each other within 45 s become ONE row
 
 /* ---- status for the user's OTHER tabs (Core.runners carries status only: is this account's tab open, is Auto on, what state, the last line).
  * The Overview card of another account reads this; its settings and log are read straight from this account's stores through Core.store.at. ---- */
@@ -263,21 +263,24 @@ const Pub = (() => {
 const Accts = (() => {
   const saved = Core.store('accounts-ro', { key: 'core:accountSwitcher', def: { accounts: [] } });
   const mine = () => { const p = Core.player.id(); return p && p !== 'default' ? String(p) : ''; };
-  function list() {
+  function known() {                                                            // every account we know of, saved ones first: [{ pid, name }]
     let a = []; try { a = (saved.get() || {}).accounts || []; } catch (_) { /* */ }
     const runners = (Core.runners && Core.runners.list && Core.runners.list()) || [];
-    const me = mine(), seen = new Set(), out = [];
+    const seen = new Set(), out = [];
     for (const x of a) {
       if (!x || !x.pid) continue;
       const pid = String(x.pid); if (seen.has(pid)) continue; seen.add(pid);
-      out.push(row(pid, x.alias || x.username || ('#' + pid), pid === me));
+      out.push({ pid, name: x.alias || x.username || ('#' + pid) });
     }
     for (const r of runners) {                                                   // a runner of an account that is not saved (yet) still shows
       const pid = String(r.pid || ''); if (!pid || seen.has(pid)) continue; seen.add(pid);
-      out.push(row(pid, '#' + pid, pid === me));
+      out.push({ pid, name: '#' + pid });
     }
     return out;
   }
+  function list() { const me = mine(); return known().map((x) => row(x.pid, x.name, x.pid === me)); }
+  // the light version: no account's log or status is read (list() reads a log for the last line). Enough to name, colour and place an account.
+  function brief() { const me = mine(); return known().map((x) => ({ pid: x.pid, name: x.name, self: x.pid === me, open: x.pid === me || !!(Core.runners && Core.runners.get && Core.runners.get(x.pid)) })); }
   function row(pid, name, self) {
     const e = self ? null : (Core.runners && Core.runners.get ? Core.runners.get(pid) : null);
     const d = (e && e.data && e.data.automator) || null;
@@ -299,7 +302,7 @@ const Accts = (() => {
   const nativePid = () => { if (!(Core.realm && Core.realm.active)) return mine(); const e = ((Core.runners && Core.runners.list && Core.runners.list()) || []).find((r) => !r.realm); return e ? String(e.pid) : ''; };
   const openRunner = (pid) => (Core.runners && Core.runners.open ? Core.runners.open(pid, { path: '/stats.php' }) : null);
   const closeRunner = (pid) => { if (Core.runners && Core.runners.close) Core.runners.close(pid); };
-  return { list, setAuto, openRunner, closeRunner, mine, nameOf, nativePid };
+  return { list, brief, setAuto, openRunner, closeRunner, mine, nameOf, nativePid };
 })();
 
 /* ---- Copy / send settings between accounts. A group is a slice of the config; copying moves ONE slice at a time and remembers what the
@@ -375,7 +378,7 @@ const Diag = (() => {
   function skip(reason, detail) {
     counts[reason] = (counts[reason] || 0) + 1;
     if (last.reason !== reason || last.detail !== (detail || '')) {
-      events.push({ t: ts(), reason, detail: detail || '' }); if (events.length > 80) events.shift();
+      events.push({ t: ts(), at: Date.now(), reason, detail: detail || '' }); if (events.length > 80) events.shift();
       UI.dirty('diag');
     }
     last = { reason, at: Date.now(), detail: detail || '' };
@@ -2590,7 +2593,7 @@ const Engine = (() => {
         Me.fromAttack(j);
         Board.confirm(t, total); cur = Math.max(cur, total);
         fails.delete(targetKey(t));
-        log(`${skillUsed ? '🔮 ' + (cs ? cs.label : 'skill') + ' + ' : ''}⚔️ ${esc(t.name)} · ${SKILLS[tier].label} · hit ${fmtNum(perHit)} · total ${fmtNum(total)} · rem ${remPct(cap, cur)}%`, 'dmg');
+        log(`${skillUsed ? '🔮 ' + (cs ? cs.label : 'skill') + ' + ' : ''}⚔️ ${esc(t.name)} · ${SKILLS[tier].label} · hit ${fmtNum(perHit)} · total ${fmtNum(total)} · rem ${remPct(cap, cur)}%`, 'dmg', undefined, { bn: t.name, bp: remPct(cap, cur) });
         UI.dirty('status');
         return { ok: true, perHit, total, tier };
       }
@@ -5827,8 +5830,70 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 .ma-lc-n{flex:1;min-width:0}.ma-lc-n b{display:block;font:700 12.5px/1.3 Arial,sans-serif}.ma-lc-n small{display:block;color:#7c88ad;font-size:11px}
 .ma-claim{background:linear-gradient(135deg,#217f5b,#33b57f)!important;box-shadow:0 6px 14px rgba(33,127,91,.28)!important;padding:6px 13px!important;font-size:11.5px!important}
 /* activity */
-.ma-log{display:flex;flex-direction:column;gap:4px;max-height:460px;overflow-y:auto;padding-right:2px}
-.ma-log::-webkit-scrollbar{width:6px}.ma-log::-webkit-scrollbar-thumb{background:#2b3859;border-radius:4px}
+.ma-act{container:act/inline-size}
+.ma-log{display:flex;flex-direction:column;max-height:460px;overflow-y:auto;padding:2px 10px 0}
+.ma-log::-webkit-scrollbar{width:6px}.ma-log::-webkit-scrollbar-thumb{background:#34447a;border-radius:4px}
+/* the stream sits in a darker well with its own border (about 2:1 against the card): rows, folds and the footer are each a visible step */
+.ma-lbox{border:1px solid #34447a;background:#060a15;border-radius:12px;overflow:hidden;box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+.ma-lsr{display:flex;gap:6px;align-items:center;margin:0 0 8px}.ma-lsr .ma-ib{width:32px;height:32px;border-radius:10px;background:#1b2542}
+.ma-in.ma-lq{flex:1;min-width:0;width:auto;height:32px;margin:0;font-size:12.5px}
+.ma-lp{display:flex;align-items:center;gap:8px;margin:0 0 9px}.ma-lp .ma-chips{flex:1;min-width:0}
+.ma-lsw{display:inline-flex;align-items:center;gap:7px;flex:0 0 auto;font:700 12px Arial,sans-serif;color:#cfd8f7;cursor:pointer;white-space:nowrap}
+.ma-sv{width:9px;height:9px;background:currentColor;display:inline-block;flex:none}.ma-sv.i{color:#8b97bd;border-radius:50%}.ma-sv.o{color:#4cd68d;border-radius:50%}.ma-sv.w{color:#e3b341;transform:rotate(45deg)}.ma-sv.e{color:#e5484d;border-radius:2px}
+.ma-lr{display:grid;grid-template-columns:12px 56px minmax(0,1fr) auto;grid-template-areas:"g t m n";gap:2px 8px;align-items:center;padding:6px 6px 6px 8px;border-top:1px solid #27345c;font:12.5px/1.4 Arial,sans-serif;color:#d5def8;cursor:pointer;margin:0 -10px;padding-left:18px;padding-right:16px}
+.ma-lr.ac{grid-template-columns:12px 56px 78px minmax(0,1fr) auto;grid-template-areas:"g t a m n"}
+.ma-lr>.ma-sv,.ma-lr>.ma-ch2{grid-area:g}.ma-lr>.ma-lt{grid-area:t}.ma-lr>.ma-lac{grid-area:a}.ma-lr>.ma-lm{grid-area:m;min-width:0;overflow-wrap:anywhere}.ma-lr>.ma-ln{grid-area:n}
+.ma-lday+.ma-lr,.ma-lnew+.ma-lr,.ma-more+.ma-lday+.ma-lr,.ma-lday+.ma-lfw>.ma-lr{border-top:0}
+.ma-lr:hover{background:rgba(110,168,255,.07)}
+.ma-lr.warn{background:rgba(227,179,65,.10);box-shadow:inset 3px 0 0 #e3b341}.ma-lr.err{background:rgba(229,72,77,.12);box-shadow:inset 3px 0 0 #e5484d}
+.ma-lr.sk .ma-lm{color:#8b97bd}.ma-lr.sk{opacity:.7}.ma-lr.off{opacity:.55}
+.ma-lr.sel,.ma-lr.sel:hover{background:#1d2d5c;box-shadow:inset 3px 0 0 #6ea8ff}
+.ma-lr.flash{animation:ma-lfl 1.6s ease-out}@keyframes ma-lfl{0%,40%{background:rgba(110,168,255,.4)}100%{background:transparent}}
+.ma-lt{color:#7f8bb0;font-weight:400;font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ma-lac{display:inline-flex;align-items:center;gap:5px;font:700 11.5px Arial,sans-serif;color:#e4ebff;white-space:nowrap;min-width:0}.ma-lac,.ma-ad{flex:none}.ma-lac{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}
+.ma-ad{width:8px;height:8px;border-radius:50%;display:inline-block}.ma-ad.hol{border:1.5px solid #8b97bd;background:none;width:9px;height:9px;box-sizing:border-box}
+.ma-dots{display:inline-flex}.ma-dots .ma-ad{margin-left:-2px;box-shadow:0 0 0 1.5px #0d1322}.ma-dots .ma-ad:first-child{margin-left:0}
+.ma-ln{font-style:normal;background:#1f2b52;border-radius:99px;padding:0 7px;font:800 11px Arial,sans-serif;color:#a9b6e6;white-space:nowrap}
+.ma-lr.ma-lf{background:#1b2850;box-shadow:inset 0 0 0 1px #3a4b86;border-top:0;border-radius:9px;margin:4px -4px;padding:6px 10px;grid-template-columns:12px 56px minmax(0,1fr)}
+.ma-lr.ma-lf.ac{grid-template-columns:12px 56px 78px minmax(0,1fr)}.ma-lr.ma-lf:hover{background:#243367}
+.ma-ch2{font-style:normal;color:#9fb0e6;font-size:11px;line-height:1}
+.ma-lfw>.ma-lr:not(.ma-lf){margin-left:6px}
+.ma-lday{padding:9px 0 3px;font:800 10.5px Arial,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#7f8bb0}
+.ma-lnew{display:flex;align-items:center;gap:8px;padding:7px 0 5px;color:#9fc1ff;font:800 11px Arial,sans-serif}
+.ma-lnew::before,.ma-lnew::after{content:"";height:1px;background:currentColor;opacity:.5;flex:1}.ma-lnew::before{flex:0 0 14px}
+.ma-llk{border:0;background:none;color:inherit;font:700 11.5px Arial,sans-serif;text-decoration:underline;text-underline-offset:2px;cursor:pointer;padding:2px 4px}
+.ma-lact{display:flex;gap:2px;flex-wrap:wrap;padding:0 6px 6px 38px;margin:0 -10px;background:#1d2d5c;box-shadow:inset 3px 0 0 #6ea8ff}
+.ma-lab{border:0;background:none;color:#9fc1ff;font:700 12px Arial,sans-serif;padding:3px 8px;border-radius:6px;cursor:pointer}.ma-lab:hover{background:rgba(255,255,255,.08)}
+.ma-more{align-self:center;flex:0 0 auto;height:26px;margin:8px 0 2px;padding:0 14px;border-radius:999px;border:1px solid #34447a;background:#0d1530;color:#9fc1ff;font:700 11px Arial,sans-serif;cursor:pointer}.ma-more:hover{border-color:#4d62a8}
+.ma-lfoot{display:flex;align-items:center;gap:8px;padding:7px 14px;border-top:1px solid #34447a;background:#0c1328;font:11.5px Arial,sans-serif;color:#8b97bd}
+.ma-lfoot .live{display:inline-flex;align-items:center;gap:7px;font-weight:700}.ma-lfoot .live::before{content:"";width:7px;height:7px;border-radius:50%;background:#4cd68d}.ma-lfoot.p .live::before{background:#8b97bd}
+.ma-lnw{border:0;background:linear-gradient(135deg,#3657a7,#4b6dd0);color:#fff;border-radius:999px;padding:3px 11px;font:700 12px Arial,sans-serif;cursor:pointer}
+.ma-att{border:1px solid #8a6a1f;background:rgba(227,179,65,.10);border-radius:12px;padding:7px 10px;margin:0 0 9px}
+.ma-att-h{display:flex;align-items:center;gap:8px;font:800 12.5px Arial,sans-serif;color:#ffe3a3;cursor:pointer;min-width:0}.ma-att-h small{flex:1;font:600 11.5px Arial,sans-serif;color:#b9a56e}
+.ma-att-pk{flex:1;min-width:0;display:flex;align-items:center;gap:6px;font:600 12px Arial,sans-serif;color:#e4ebff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ma-att .ma-ch3{margin-left:auto;color:#b9a56e;font-style:normal}.ma-att-h small+.ma-llk+.ma-ch3,.ma-att-h .ma-llk+.ma-ch3{margin-left:0}
+.ma-att .ma-llk{color:#e4ebff;margin-left:auto}
+.ma-att-r{display:flex;align-items:center;gap:8px;padding:6px 0 0;font:12.5px Arial,sans-serif;color:#e4ebff;cursor:pointer;min-width:0}.ma-att-r .ma-lm{flex:1;min-width:0;overflow-wrap:anywhere}
+.ma-ix{border:0;background:none;color:#9aa7d6;width:24px;height:24px;border-radius:6px;cursor:pointer;font-size:12px}.ma-ix:hover{background:rgba(255,255,255,.08)}
+.ma-bg{font-style:normal;background:#e3b341;color:#1a1204;border-radius:99px;min-width:16px;height:16px;padding:0 4px;display:inline-flex;align-items:center;justify-content:center;font:800 10.5px Arial,sans-serif}
+.ma-scope{position:relative;flex:0 0 auto}
+.ma-scope-t{display:inline-flex;align-items:center;gap:7px;height:32px;box-sizing:border-box;background:#11192d;border:1px solid #34447a;color:#e4ebff;border-radius:10px;padding:0 10px;font:700 12px Arial,sans-serif;cursor:pointer;white-space:nowrap;max-width:170px}.ma-scope-t:hover{border-color:#4d62a8}
+.ma-ch3{font-size:10px;opacity:.8}
+.ma-scope-m{position:absolute;z-index:30;left:0;top:100%;margin-top:4px;min-width:250px;max-width:86vw;background:#0d1322;border:1px solid #34447a;border-radius:14px;padding:4px;box-shadow:0 10px 30px rgba(0,0,0,.55)}
+.ma-scope-i{display:flex;align-items:center;gap:8px;width:100%;box-sizing:border-box;background:none;border:0;color:#cfd8f7;text-align:left;padding:7px 9px;border-radius:10px;font:12.5px Arial,sans-serif;cursor:pointer}.ma-scope-i:hover{background:rgba(110,168,255,.1)}.ma-scope-i.on{background:#1d2d5c}
+.ma-scope-i b{font-weight:700;color:#e4ebff}.ma-scope-i small{margin-left:auto;color:#8b97bd;font-size:11.5px}.ma-scope-i .ma-bg{margin-left:auto}.ma-scope-i.sw{justify-content:space-between;cursor:default}.ma-scope-i.sw:hover{background:none}
+.ma-lmore{position:relative;flex:0 0 auto}.ma-lmore .ma-scope-m{left:auto;right:0;min-width:230px}.ma-lmb{display:none}
+.ma-tabs.fl{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 18px);mask-image:linear-gradient(90deg,transparent 0,#000 18px)}
+.ma-tabs.fr{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 18px),transparent 100%);mask-image:linear-gradient(90deg,#000 calc(100% - 18px),transparent 100%)}
+.ma-tabs.fl.fr{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%)}
+@container act (max-width:470px){
+ .ma-lx,.ma-lcl,.ma-lp>.ma-lsw{display:none}.ma-lmb{display:inline-flex}
+ .ma-lr,.ma-lr.ac{grid-template-columns:12px auto minmax(0,1fr) auto;grid-template-areas:"g t a n" ". m m m";row-gap:1px;padding-top:7px;padding-bottom:7px}
+ .ma-lr.ma-lf,.ma-lr.ma-lf.ac{grid-template-columns:12px auto minmax(0,1fr);grid-template-areas:"g t a" ". m m"}
+ .ma-lp .ma-chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.ma-lp .ma-chips::-webkit-scrollbar{display:none}.ma-chip{flex:0 0 auto}
+ .ma-att-h small{display:none}.ma-att-r .ma-lt{display:none}
+ .ma-lact{padding-left:20px}
+}
 .ma-dot.none{background:transparent;border:2px solid #6e7a9c;width:9px;height:9px}
 .ma-acc{position:relative;margin:0 0 0 auto;flex:0 0 auto}
 .ma-acc-trig{display:inline-flex;align-items:center;gap:7px;background:#11192d;border:1px solid #27324f;color:#e4ebff;border-radius:12px;padding:5px 10px;font:700 12px Arial,sans-serif;cursor:pointer}.ma-acc-trig:hover{border-color:#3b4a73}
@@ -5839,17 +5904,8 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 .ma-ar{border:1px solid transparent}.ma-ar.self{border-color:#3d57a8;background:rgba(75,109,208,.08)}.ma-ar-bar{width:56px;flex:0 0 auto}.ma-ar-bar .ma-bar{height:5px;margin:0}
 .ma-acc-sum{display:flex;align-items:center;gap:5px;font:400 11px Arial,sans-serif;color:#8b97bd}
 .ma-cr{display:flex;align-items:center;gap:8px;padding:5px 2px}.ma-cr.same{opacity:.5}.ma-cr .t{flex:1;min-width:0}.ma-cr .t b{display:block;font-size:12px;color:#e4ebff}.ma-cr .t small{display:block;color:#8b97bd;font-size:11px}
-.ma-lview{margin:0 0 8px}.ma-lbar{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin:0 0 8px}.ma-lbar .ma-chips{flex:1;min-width:0}.ma-lic{display:flex;gap:4px;flex:0 0 auto}
-.ma-lq{width:100%;height:30px;margin:0 0 8px;font-size:12px}
-.ma-lday{align-self:center;margin:4px 0 0;padding:1px 10px;border-radius:999px;background:#0d1322;border:1px solid #1d2742;color:#7c88ad;font:700 10px Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase}
-.ma-more{align-self:center;flex:0 0 auto;height:26px;padding:0 14px;border-radius:999px;border:1px solid #27324f;background:#0d1322;color:#9fc1ff;font:700 11px Arial,sans-serif;cursor:pointer}.ma-more:hover{border-color:#3b4a73}
-.ma-ll{display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:8px;align-items:baseline;padding:5px 10px;border-radius:12px;border-left:3px solid #2b3859;background:#0d1322;font:11.5px/1.4 Arial,sans-serif;color:#c9d4f5}
-.ma-ll b{color:#6e7a8c;font-weight:400;font-variant-numeric:tabular-nums;white-space:nowrap}
-.ma-ll span{min-width:0;overflow-wrap:anywhere}   /* a long line wraps inside its own column: it never runs back under the time */
-.ma-ll.ok{border-left-color:#33b57f;color:#8ee6a8}.ma-ll.warn{border-left-color:#e3b341;color:#ffd978}.ma-ll.err{border-left-color:#e5484d;color:#ff9a9a}
 .ma-src{display:inline-block;margin-right:6px;padding:1px 5px;border-radius:4px;border:1px solid #8b8d9844;background:#8b8d9822;color:#8b8d98;font:700 9px/1.3 Arial,sans-serif;letter-spacing:.04em;text-transform:uppercase;vertical-align:1px}   /* Cube Suite's own source colors */
 .ma-src.acct{color:#b9d2ff;background:#6ea8ff22;border-color:#6ea8ff44}.ma-src.pvp{color:#7eb8f0;background:#7eb8f022;border-color:#7eb8f044}.ma-src.sa{color:#c49afa;background:#c49afa22;border-color:#c49afa44}.ma-src.pve{color:#8fd19e;background:#8fd19e22;border-color:#8fd19e44}.ma-src.sys{color:#71727d;background:#71727d22;border-color:#71727d44}
-.ma-ll.dmg{border-left-color:#e3b341;color:#ffe3a3}.ma-ll.skill{border-left-color:#a371f7;color:#d9c4ff}.ma-ll.info{border-left-color:#6ea8ff;color:#c9e6ff}
 .ma-ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 /* footer: status + Start / Stop, always visible */
 .ma-foot{position:sticky;bottom:0;z-index:2;display:flex;align-items:center;gap:10px;margin:8px -14px 0;padding:9px 14px 12px;background:#0e1422;border-top:1px solid rgba(255,255,255,.08);border-radius:0 0 24px 24px}
@@ -5999,14 +6055,16 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   function footer() {
     const st = Status.get(), cur = Engine.current(), run = Run.wanted();
     const wk = Work.get('build') || Work.get('scan'), tk = Tasks.list().find((d) => d.id !== 'monsters' && Tasks.busy(d.id)), sub0 = Farm.busy() ? '🌾 ' + ((Farm.owners ? Farm.owners() : []).map((id) => Tasks.get(id)).filter(Boolean).map(taskTag).join(' + ') || 'auto-farm') + ' · ' + (Farm.line() || 'running') : tk ? (/^reading/i.test(Tasks.info(tk.id).line || '') ? `🔎 Scanning · ${tShort(tk)}` : `${taskTag(tk)} · ${Tasks.info(tk.id).line || 'working'}`) : wk ? (wk.step ? `${wk.label} · ${wk.step}${wk.total > 1 ? ` (${Math.min(wk.done + 1, wk.total)}/${wk.total})` : ''}${wk.phases > 1 ? ` · part ${wk.phase} of ${wk.phases}` : ''}` : wk.label) : cur ? '🎯 ' + cur.name : (Tab.isMain() ? (cfg.targets.length ? (idleLine() === 'Idle' ? 'Idle · no tasks right now' : idleLine() ? `no tasks right now · ${idleLine()}` : 'no tasks right now') : (idleLine() || 'no bosses selected')) : 'this tab is following');
-    let who = ''; try { const r = Accts.list(), m = r.find((x) => x.self); if (r.length > 1 && m) who = m.name; } catch (_) { /* */ }
+    let who = ''; try { const r = Accts.brief(), m = r.find((x) => x.self); if (r.length > 1 && m) who = m.name; } catch (_) { /* */ }   // brief(): list() reads every account's log for its last line, and the footer is redrawn on every tab
     const sub = who ? who + ' only · ' + sub0 : sub0;
     return h('div', { class: 'ma-foot' },
       h('div', { class: 'ma-foot-st' }, h('b', {}, h('i', { class: 'ma-dot ' + stateView(st).dot }), stateView(st).txt), h('span', { title: sub }, sub), wk && wk.total > 1 ? h('div', { class: 'ma-bar' }, h('i', { style: { width: Math.max(6, pctOf({ done: wk.done + 0.5, total: wk.total })).toFixed(1) + '%' } })) : null),
       run ? btn('⏹ Stop', 'danger', () => { Run.stop('stopped from the panel'); draw(); }) : btn('▶ Start', 'success', () => { Run.start(); draw(); }));
   }
-  const go = (t) => { tab = t; ui.tab = t; saveUi(); draw(); };
-  const tabsBar = () => h('div', { class: 'ma-tabs' }, TABS.map(([id, label, ico]) => h('button', { type: 'button', class: 'ma-tab' + (id === tab ? ' on' : ''), onclick: () => go(id) }, ico + ' ' + label)));
+  const go = (t) => { if (tab === 'activity' && t !== 'activity') leaveAct(); if (t === 'activity' && tab !== 'activity') enterAct(); tab = t; ui.tab = t; saveUi(); draw(); };
+  const fadeTabs = (el) => { if (!el) return; const o = el.scrollWidth > el.clientWidth + 1; el.classList.toggle('fl', o && el.scrollLeft > 4); el.classList.toggle('fr', o && el.scrollLeft + el.clientWidth < el.scrollWidth - 4); };
+  window.addEventListener('resize', () => { if (root && root.isConnected) fadeTabs(root.querySelector('.ma-tabs')); });   // a turned phone or a resized window changes what scrolls
+  const tabsBar = () => { const el = h('div', { class: 'ma-tabs', onscroll: () => fadeTabs(el) }, TABS.map(([id, label, ico]) => h('button', { type: 'button', class: 'ma-tab' + (id === tab ? ' on' : ''), onclick: () => go(id) }, ico + ' ' + label))); return el; };
 
   /* =================================================== TASKS =================================================== */
   const SDOT = { ok: '✅ ', run: '▶ ', warn: '⚠️ ', err: '⛔ ', idle: '' };
@@ -7048,92 +7106,266 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   }
 
   const unesc = (t) => String(t).replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');   // log lines were escaped for html but are shown as text
-  const logRow = (r) => h('div', { class: 'ma-ll ' + r.k }, h('b', { title: r.at ? new Date(r.at).toLocaleString() + ' (your browser clock)' : 'your browser clock' }, r.t),
-    r.cube ? h('span', {}, r.a ? h('i', { class: 'ma-src acct' }, r.a) : null, h('i', { class: 'ma-src ' + r.src }, CUBE_SRC[r.src] || r.src), r.msg)         // a Cube Suite line: its source badge (colored like its own log), then the message as plain text (it is raw, not html)
-      : h('span', {}, r.a ? h('i', { class: 'ma-src acct' }, r.a) : null, unesc(String(r.m).replace(/<[^>]+>/g, ''))));
-  let lastRow = null;                                               // newest log line already on screen
-  /* view state (not saved): what is searched, how many lines are on screen, Automator or Cube */
-  const LOG_PAGE = 200;
-  let logQ = '', logLim = LOG_PAGE, logView = 'automator', logCF = 'all', logDayLbl = '';
-  let logAcc = 'me';                                                // whose lines: 'me' (this account), an account's player id, or 'all' (the master log)
+
+  /* ---- Activity: ONE stream. This account's lines (or every account's) with the Cube lines and, for this account, the skip reasons mixed in by time.
+   * Runs of hits / skills fold into one line, the warnings of the last 24 h are pinned above as one "Needs attention" line, and "new since you last
+   * looked" is a marker in the stream. View state (what is searched, how far back, which menu is open) is not saved; the filter, the fold switch,
+   * the last-seen times, the dismissed warnings and each account's colour are (ui store / cfg.logFilter). ---- */
+  const LOG_PAGE = 200, DAY = 864e5;
+  const PAL = ['#7b8cff', '#b585f0', '#4cc3e6', '#f07ac0', '#4cd68d', '#f5b24b'];       // an account's colour = its fixed place in this list (ui.pal), the same in every tab
+  for (const k of ['pal', 'seen', 'dis']) if (!ui[k] || typeof ui[k] !== 'object') ui[k] = {};
+  const LV = { visit: 0, q: '', lim: LOG_PAGE, acc: 'me', menu: '', sel: '', open: new Set(), paused: false, pauseAt: 0, newN: 0, att: false, jump: '', copied: '', total: 0 };   // acc: 'me' (this account), an account's player id, or 'all'
   const strip = (m) => unesc(String(m).replace(/<[^>]+>/g, ''));
   const logDay = (at) => { if (!at) return ''; const d = new Date(at), n = new Date(), y = new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1); return d.toDateString() === n.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
   const cubeLogCap = () => { try { return Core.cap('cube.log.get'); } catch (_) { return null; } };
   const CUBE_SRC = { pvp: 'PvP', sa: 'SA', pve: 'PvE', sys: 'Sys' };
-  const cubeLines = () => { try { const f = cubeLogCap(), r = f ? f({}) : null; return ((r && r.lines) || []).map((l) => ({ t: l.time, at: l.at, src: l.source, k: l.level === 'error' ? 'err' : l.level === 'warn' ? 'warn' : 'info', m: (CUBE_SRC[l.source] || l.source) + ' · ' + l.msg, msg: String(l.msg == null ? '' : l.msg), cube: true })); } catch (_) { return []; } };
-  const cubeRowOf = (l) => ({ t: l.time, at: l.at, src: l.source, k: l.level === 'error' ? 'err' : l.level === 'warn' ? 'warn' : 'info', m: (CUBE_SRC[l.source] || l.source) + ' · ' + l.msg, msg: String(l.msg == null ? '' : l.msg), cube: true });
-  const cubeRowsAt = (pid) => {                                      // another account's Cube Suite log: a runner keeps it under its own key, the user's own tab under the plain one
-    try { const nat = Accts.nativePid(), raw = JSON.parse(localStorage.getItem('ds_suite_log_shared_v1' + (pid === nat ? '' : '@' + pid)) || '[]'); return (Array.isArray(raw) ? raw : []).map(cubeRowOf); } catch (_) { return []; }
-  };
-  const logPids = () => { const me = Accts.mine(); if (logAcc === 'me' || !me) return [me]; if (logAcc === 'all') return Accts.list().map((a) => a.pid); return [logAcc]; };
-  const masterOn = () => { const p = logPids(); return !(p.length === 1 && p[0] === Accts.mine()); };
-  function srcRows(cube) {                                           // the lines behind the current view: this account's own, or merged (oldest first) with the account's name on every row
-    if (!masterOn()) return cube ? cubeLines() : Log.all();
-    const me = Accts.mine(), out = [];
-    for (const pid of logPids()) {
-      const name = Accts.nameOf(pid);
-      let rows; try { rows = pid === me ? (cube ? cubeLines() : Log.all()) : cube ? cubeRowsAt(pid) : (Core.store.at(pid, ID + '-log', { def: [] }).get() || []); } catch (_) { rows = []; }
-      for (const r of Array.isArray(rows) ? rows : []) out.push(Object.assign({}, r, { a: name }));
+  const cubeRowOf = (l) => ({ t: l.time, at: l.at, src: l.source, k: l.level === 'error' ? 'err' : l.level === 'warn' ? 'warn' : 'info', msg: String(l.msg == null ? '' : l.msg), cube: true });
+  const colorOf = (pid) => { if (ui.pal[pid] == null) { ui.pal[pid] = Object.keys(ui.pal).length % PAL.length; saveUi(); } return PAL[ui.pal[pid] % PAL.length]; };
+  const KINDS = { dmg: 'combat', skill: 'combat', warn: 'problems', err: 'problems' };
+  const FLAB = { all: 'All', problems: 'Problems', combat: 'Combat', cube: 'Cube', skips: 'Skips' };
+  const GLYPH = { info: 'i', dmg: 'i', skill: 'i', ok: 'o', warn: 'w', err: 'e' };
+
+  /* where the lines come from. Another account's saved log is parsed ONCE and kept; Core.store.at(...).watch hands over the new value when that
+   * account writes (the parse happens inside Core, not here), so a redraw never parses a log again. Its Cube log is re-parsed only when the stored text changed. */
+  const Src = (() => {
+    const mem = new Map(), cmem = new Map(); let ownCube = { src: null, n: -1, last: null, rows: [] };
+    function rowsOf(pid) {
+      if (pid === Accts.mine()) return Log.all();
+      let e = mem.get(pid);
+      if (!e) {
+        e = { rows: [], un: null }; mem.set(pid, e);
+        try { const st = Core.store.at(pid, ID + '-log', { def: [] }), v = st.get(); e.rows = Array.isArray(v) ? v : []; e.un = st.watch((nv) => { e.rows = Array.isArray(nv) ? nv : []; if (shown && tab === 'activity') schedule(800); }); } catch (_) { /* */ }
+      }
+      return e.rows;
     }
-    return out.sort((x, y) => (x.at || 0) - (y.at || 0));
+    function cubeOf(pid) {
+      if (pid === Accts.mine()) {
+        try { const f = cubeLogCap(), r = f ? f({}) : null, ls = (r && r.lines) || [], last = ls[ls.length - 1]; if (ownCube.src !== ls || ownCube.n !== ls.length || ownCube.last !== last) ownCube = { src: ls, n: ls.length, last, rows: ls.map(cubeRowOf) }; return ownCube.rows; } catch (_) { return []; }
+      }
+      try {                                                          // a runner keeps its Cube log under its own key, the user's own tab under the plain one
+        const key = 'ds_suite_log_shared_v1' + (pid === Accts.nativePid() ? '' : '@' + pid), raw = localStorage.getItem(key) || ''; let e = cmem.get(key);
+        if (!e || e.raw !== raw) { let a = []; try { a = JSON.parse(raw || '[]'); } catch (_) { /* */ } e = { raw, rows: (Array.isArray(a) ? a : []).map(cubeRowOf) }; cmem.set(key, e); }
+        return e.rows;
+      } catch (_) { return []; }
+    }
+    const reset = () => { for (const e of mem.values()) if (e.un) e.un(); mem.clear(); cmem.clear(); };
+    return { rowsOf, cubeOf, reset };
+  })();
+
+  const TXT = new WeakMap(), LOW = new WeakMap();                    // a row's text without markup, and its lower-case search form: made once per row object
+  const plain = (r) => { if (r.msg != null) return String(r.msg); let x = TXT.get(r); if (x === undefined) { x = strip(r.n > 1 && r.b ? r.b : r.m); TXT.set(r, x); } return x; };   // (a repeated line: the text without its "(×n)")
+  const hay = (r) => { let x = LOW.get(r); if (x === undefined) { x = ((r.cube ? (CUBE_SRC[r.src] || r.src) + ' · ' : r.skip ? 'skip ' : '') + plain(r)).toLowerCase(); LOW.set(r, x); } return x; };
+  const rowKey = (r, pid) => pid + '|' + (r.at || 0) + '|' + r.k + '|' + plain(r).length;
+  const vw = (r, pid, a) => ({ r, pid, a: a ? a.name : '#' + pid, off: !!a && !a.open && !a.self, at: r.at || 0, t: r.t || '', k: r.k, cube: !!r.cube, skip: !!r.skip, src: r.src, n: r.n || 1, key: rowKey(r, pid) });
+
+  const scopePids = () => {
+    const me = Accts.mine();
+    if (LV.acc === 'all') { const l = Accts.brief().map((a) => a.pid); if (me && !l.includes(me)) l.unshift(me); return l.length ? l : [me]; }
+    return [LV.acc === 'me' || !LV.acc || !me ? me : LV.acc];
+  };
+  const effFilter = (own) => { const f = cfg.logFilter || 'all', g = f === 'dmg' || f === 'skill' ? 'combat' : f === 'warn' || f === 'err' ? 'problems' : FLAB[f] ? f : 'all'; return (g === 'skips' && !own) || (g === 'cube' && !cubeLogCap()) ? 'all' : g; };   // (older versions saved dmg / skill / warn / err)
+
+  /* the view: one pass over each source counts for the pills, keeps what the filter and the search let through, and only the NEWEST page of each
+   * source is made into row objects; those are merged by time. With `full` (export) nothing is cut. */
+  function stream(full) {
+    const me = Accts.mine(), pids = scopePids(), own = pids.length === 1 && pids[0] === me, f = effFilter(own), q = LV.q.trim().toLowerCase(), lim = full ? Infinity : LV.lim;
+    const info = new Map(Accts.brief().map((a) => [a.pid, a])), counts = { all: 0, problems: 0, combat: 0, cube: 0, skips: 0 }, picked = []; let total = 0;
+    const scan = (rows, pid, isCube) => {
+      const hits = [];
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i]; if (!r) continue;
+        const g = KINDS[r.k]; counts.all++; if (g) counts[g]++; if (isCube) counts.cube++;
+        if (f === 'problems' ? g !== 'problems' : f === 'combat' ? g !== 'combat' || isCube : f === 'cube' ? !isCube : f === 'skips') continue;
+        if (q && !hay(r).includes(q)) continue;
+        hits.push(r);
+      }
+      total += hits.length;
+      for (const r of hits.length > lim ? hits.slice(-lim) : hits) picked.push(vw(r, pid, info.get(pid)));
+    };
+    for (const pid of pids) { scan(Src.rowsOf(pid), pid, false); scan(Src.cubeOf(pid), pid, true); }
+    if (own) {                                                       // skip reasons: this account only, from memory (gone after a reload)
+      const hits = [];
+      for (const e of Diag.events) {
+        counts.all++; counts.skips++;
+        if (f !== 'all' && f !== 'skips') continue;
+        const r = { skip: true, k: 'info', at: e.at || 0, t: e.t, msg: e.reason + (e.detail ? ' — ' + e.detail : '') };
+        if (q && !hay(r).includes(q)) continue;
+        hits.push(r);
+      }
+      total += hits.length; for (const r of hits.length > lim ? hits.slice(-lim) : hits) picked.push(vw(r, pids[0], info.get(pids[0])));
+    }
+    picked.sort((x, y) => x.at - y.at);
+    const rows = picked.length > lim ? picked.slice(-lim) : picked;
+    return { rows, total, more: total - rows.length, counts, f, pids, own, info, multi: info.size > 1 };
   }
-  const logHit = (r) => !logQ || strip(r.m).toLowerCase().includes(logQ.toLowerCase());
-  const effFilter = () => { const f = cfg.logFilter || 'all'; return f === 'skips' && masterOn() ? 'all' : f; };      // skip reasons exist for this account only
-  function logList() {                                               // every line behind the current view, newest last (the page cut comes later)
-    if (logView === 'cube') return srcRows(true).filter((r) => (logCF === 'all' || r.k === logCF || r.src === logCF) && logHit(r));
-    const f = effFilter(); return srcRows(false).filter((r) => (f === 'all' || r.k === f) && logHit(r));
+  const bossOf = (x) => { if (x.r.bn) return { n: x.r.bn, p: x.r.bp }; const m = /⚔️\s*(.+?) · .*?\brem ([\d.]+)%/.exec(plain(x.r)); return m ? { n: m[1], p: Number(m[2]) } : null; };   // (a line from before the fields existed: read once from its text)
+  const isCombat = (x) => !x.cube && !x.skip && (x.k === 'dmg' || x.k === 'skill');
+  function foldRows(rows) {                                          // two or more combat lines in a row (same account) become one line
+    if (ui.fold === false) return rows;
+    const out = []; let run = [];
+    const flush = () => {
+      if (run.length < 2) out.push(...run);
+      else {
+        const hits = run.filter((x) => x.k === 'dmg'), b = hits.map(bossOf).filter(Boolean).pop();
+        out.push({ fold: true, items: run, pid: run[0].pid, a: run[0].a, off: run[0].off, at: run[0].at, t: run[0].t, hits: hits.length, skills: run.length - hits.length, boss: b ? b.n : '', pct: b && Number.isFinite(b.p) ? b.p : null, key: 'f|' + run[0].key });
+      }
+      run = [];
+    };
+    for (const x of rows) { if (isCombat(x)) { if (run.length && run[0].pid !== x.pid) flush(); run.push(x); } else { flush(); out.push(x); } }
+    flush(); return out;
   }
-  function fillLog(box) {                                            // newest LOG_PAGE lines, a day divider where the day changes, \"Load older\" on top
-    const all = logList(), shown = all.slice(-logLim), more = all.length - shown.length, kids = []; logDayLbl = '';
-    if (more > 0) kids.push(h('button', { type: 'button', class: 'ma-more', onclick: () => { const b = root.querySelector('.ma-log'), hh = b.scrollHeight; logLim += LOG_PAGE; fillLog(b); b.scrollTop = b.scrollHeight - hh; } }, `Load older · ${fmtNum(more)} more`));
-    shown.forEach((r) => { const d = logDay(r.at); if (d && d !== logDayLbl) { logDayLbl = d; kids.push(h('div', { class: 'ma-lday' }, d)); } kids.push(logRow(r)); });
-    if (!shown.length) kids.push(h('div', { class: 'ma-empty' }, logQ ? 'No line matches.' : 'Nothing logged yet.'));
-    box.replaceChildren(...kids);
+
+  /* warnings and errors of the last 24 h on every known account: one entry per distinct line (repeats add up), minus what was dismissed since it last happened */
+  function issues() {
+    const cut = Date.now() - DAY, out = [];
+    for (const a of Accts.brief()) {
+      const rows = Src.rowsOf(a.pid), by = new Map();
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const r = rows[i]; if (!r) continue;
+        if (r.at && r.at < cut) break;                              // the log is in time order: everything before this is older
+        if (r.k !== 'warn' && r.k !== 'err') continue;
+        const base = String(r.b || r.m), key = a.pid + '|' + r.k + '|' + base, e = by.get(key);
+        if (e) e.n += r.n || 1; else by.set(key, { key, pid: a.pid, a: a.name, k: r.k, at: r.at || 0, n: r.n || 1, r, rk: rowKey(r, a.pid) });
+      }
+      for (const e of by.values()) if (!((ui.dis[e.key] || 0) >= e.at)) out.push(e);
+    }
+    return out.sort((x, y) => y.at - x.at);
+  }
+  function dismiss(items) { const now = Date.now(); for (const e of items) ui.dis[e.key] = now; for (const k of Object.keys(ui.dis)) if (now - ui.dis[k] > 2 * DAY) delete ui.dis[k]; saveUi(); }
+  const markSeen = (pids) => { const now = Date.now(); for (const p of pids) if (p) ui.seen[p] = now; saveUi(); };
+  function enterAct() { LV.visit = Date.now(); LV.lim = LOG_PAGE; LV.paused = false; LV.newN = 0; LV.sel = ''; LV.open.clear(); LV.att = false; LV.menu = ''; LV.jump = ''; Src.reset(); }
+  function leaveAct() { try { markSeen(scopePids()); } catch (_) { /* */ } LV.menu = ''; Src.reset(); }
+  document.addEventListener('click', (e) => { if (LV.menu && tab === 'activity' && root && root.isConnected && !(e.target.closest && e.target.closest('.ma-scope, .ma-lmore'))) { LV.menu = ''; draw(); } });
+
+  /* ---- drawing ---- */
+  const nearEnd = (b) => b.scrollTop + b.clientHeight >= b.scrollHeight - 30;
+  const clock = (t) => String(t || '').slice(0, 5);
+  const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+  function copyText(txt, key) {
+    const done = () => { LV.copied = key; refill(); setTimeout(() => { if (LV.copied === key) { LV.copied = ''; refill(); } }, 1500); };
+    try { navigator.clipboard.writeText(txt).then(done, () => fallbackCopy(txt, done)); } catch (_) { fallbackCopy(txt, done); }
+  }
+  function fallbackCopy(txt, done) { try { const ta = h('textarea', { style: { position: 'fixed', opacity: '0' } }); ta.value = txt; document.body.append(ta); ta.select(); document.execCommand('copy'); ta.remove(); done(); } catch (_) { /* */ } }
+  function jumpTo(key, at) {                                         // clear the search and the filter, load back far enough, open the fold that holds the line, scroll to it
+    LV.q = ''; cfg.logFilter = 'all'; saveCfg(); LV.menu = ''; LV.sel = ''; LV.jump = key; LV.att = false;
+    LV.lim = Math.max(LOG_PAGE, stream(true).rows.filter((x) => x.at >= at).length + 40); LV.paused = true; LV.pauseAt = Date.now(); draw();
+    requestAnimationFrame(() => {
+      const el = root && [...root.querySelectorAll('[data-rk]')].find((x) => x.dataset.rk === key);
+      if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1600); }
+      LV.jump = '';
+    });
+  }
+  function loadOlder() { const b = root && root.querySelector('.ma-log'); if (!b) return; const below = b.scrollHeight - b.scrollTop; LV.lim += LOG_PAGE; if (!LV.paused) { LV.paused = true; LV.pauseAt = Date.now(); } refill(); b.scrollTop = b.scrollHeight - below; }
+
+  function rowNode(x, multi) {
+    const sel = LV.sel === x.key, tip = x.at ? new Date(x.at).toLocaleString() + ' (your browser clock)' : 'your browser clock';
+    return h('div', { class: 'ma-lr ' + x.k + (multi ? ' ac' : '') + (x.skip ? ' sk' : '') + (x.off ? ' off' : '') + (sel ? ' sel' : ''), 'data-rk': x.key, onclick: () => { LV.sel = sel ? '' : x.key; refill(); } },
+      h('i', { class: 'ma-sv ' + (GLYPH[x.k] || 'i') }), h('b', { class: 'ma-lt', title: tip }, x.t),
+      multi ? h('span', { class: 'ma-lac', title: x.a }, h('i', { class: 'ma-ad', style: { background: colorOf(x.pid) } }), x.a) : null,
+      h('span', { class: 'ma-lm' }, x.skip ? h('i', { class: 'ma-src' }, 'Skip') : null, x.cube ? h('i', { class: 'ma-src ' + x.src }, CUBE_SRC[x.src] || x.src) : null, plain(x.r)),
+      x.n > 1 ? h('span', { class: 'ma-ln' }, '×' + x.n) : null);
+  }
+  function actionsNode(x, multi) {
+    const mine = x.pid === Accts.mine();
+    return h('div', { class: 'ma-lact' },
+      h('button', { type: 'button', class: 'ma-lab', onclick: (e) => { stop(e); copyText(x.t + (multi ? ' ' + x.a : '') + ' ' + plain(x.r), x.key); } }, LV.copied === x.key ? 'Copied' : 'Copy line'),
+      h('button', { type: 'button', class: 'ma-lab', onclick: (e) => { stop(e); jumpTo(x.key, x.at); } }, 'Show in context'),
+      mine ? null : h('button', { type: 'button', class: 'ma-lab', onclick: (e) => { stop(e); openAcct(x.pid); } }, 'Open ' + x.a + '\'s tab ›'));
+  }
+  function foldNode(fx, multi) {
+    const open = LV.open.has(fx.key) || fx.items.some((i) => i.key === LV.jump);
+    const sum = [fx.hits ? plural(fx.hits, 'hit') : '', fx.skills ? plural(fx.skills, 'skill') : '', fx.boss, fx.pct != null ? +fx.pct.toFixed(1) + '% left' : ''].filter(Boolean).join(' · ');
+    return h('div', { class: 'ma-lfw' },
+      h('div', { class: 'ma-lr ma-lf' + (multi ? ' ac' : '') + (fx.off ? ' off' : ''), 'data-rk': fx.key, onclick: () => { if (open) LV.open.delete(fx.key); else LV.open.add(fx.key); refill(); } },
+        h('i', { class: 'ma-ch2' }, open ? '▾' : '▸'), h('b', { class: 'ma-lt' }, clock(fx.t)),
+        multi ? h('span', { class: 'ma-lac', title: fx.a }, h('i', { class: 'ma-ad', style: { background: colorOf(fx.pid) } }), fx.a) : null, h('span', { class: 'ma-lm' }, sum)),
+      open ? fx.items.flatMap((i) => [rowNode(i, multi), LV.sel === i.key ? actionsNode(i, multi) : null]) : null);   // (flatMap: Core.h flattens one level only, a list of pairs would turn into text)
+  }
+  function listNodes(res) {
+    const kids = [], rows = foldRows(res.rows), multi = res.multi && res.pids.length > 1, seen = res.pids.length === 1 && !LV.q ? ui.seen[res.pids[0]] || 0 : 0;
+    if (!LV.visit) LV.visit = Date.now();
+    const fresh = seen ? res.rows.filter((x) => x.at > seen && x.at <= LV.visit).length : 0; let day = '', marked = !fresh;   // only what came in BEFORE this visit began: lines that arrive while you watch do not start a marker
+    if (res.more > 0) kids.push(h('button', { type: 'button', class: 'ma-more', onclick: loadOlder }, `Load older · ${fmtNum(res.more)} more`));
+    rows.forEach((x, i) => {
+      const d = logDay(x.at); if (d && d !== day) { day = d; kids.push(h('div', { class: 'ma-lday' }, d)); }
+      if (!marked && x.at > seen && (i > 0 || res.more > 0)) { marked = true; kids.push(h('div', { class: 'ma-lnew' }, h('span', {}, `New since ${new Date(seen).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · ${plural(fresh, 'line')}`), h('button', { type: 'button', class: 'ma-llk', onclick: () => { markSeen(res.pids); draw(); } }, 'Mark seen'))); }
+      if (x.fold) kids.push(foldNode(x, multi)); else { kids.push(rowNode(x, multi)); if (LV.sel === x.key) kids.push(actionsNode(x, multi)); }
+    });
+    if (!rows.length) kids.push(h('div', { class: 'ma-empty' }, LV.q ? `No line matches “${LV.q.trim()}”${res.f !== 'all' ? ' in ' + FLAB[res.f] : ''}.` : res.f === 'skips' ? 'No skips recorded.' : 'Nothing logged yet.',
+      LV.q ? btn('Clear search', 'soft', () => { LV.q = ''; draw(); }) : null));
+    return kids;
+  }
+  const footNode = () => LV.paused
+    ? h('div', { class: 'ma-lfoot p' }, h('span', { class: 'live' }, 'Paused · reading older lines'), h('span', { style: { flex: '1' } }), h('button', { type: 'button', class: 'ma-lnw', onclick: () => { LV.paused = false; LV.newN = 0; refill(); } }, LV.newN ? '↓ ' + LV.newN + ' new' : '↓ Newest'))
+    : h('div', { class: 'ma-lfoot' }, h('span', { class: 'live' }, 'Live · following the newest line'));
+  function refill() {                                                // redraw just the list and its footer (typing, a new line, a tapped row): the rest of the panel stays
+    const box = root && root.querySelector('.ma-log'); if (!box) return;
+    let res = stream();
+    if (LV.paused && LV.total && res.total > LV.total) { LV.lim += res.total - LV.total; res = stream(); }   // reading older lines: new lines go below, the ones on screen stay where they are
+    LV.total = res.total; const top = box.scrollTop;
+    box.replaceChildren(...listNodes(res)); box.scrollTop = LV.paused ? top : box.scrollHeight;
+    LV.newN = LV.paused ? res.rows.filter((x) => x.at > LV.pauseAt).length : 0;
+    const f = root.querySelector('.ma-lfoot'); if (f) f.replaceWith(footNode());
+  }
+  let paintT = 0;
+  function paintLog() {                                              // a new line of THIS account: only the list changes (coalesced: a fight logs several a second)
+    if (!root || !root.querySelector('.ma-log') || LV.acc === 'all') return false;
+    if (!paintT) paintT = setTimeout(() => { paintT = 0; if (shown && tab === 'activity') { refill(); schedule(4000); } }, 250);   // the pills and the attention line catch up a moment later
+    return true;
   }
   function exportLog() {
-    const rows = logList(), d = new Date(), p = (x) => String(x).padStart(2, '0'), name = `automator-${logView}-log-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.txt`;
+    const res = stream(true), p = (x) => String(x).padStart(2, '0'), d = new Date(), name = `automator-log-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.txt`;
     try {
-      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.map((r) => `${r.at ? new Date(r.at).toLocaleString() : r.t}\t${r.k}\t${strip(r.m)}`).join('\n')], { type: 'text/plain;charset=utf-8' })); a.download = name;
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([res.rows.map((x) => [x.at ? new Date(x.at).toLocaleString() : x.t, res.multi && res.pids.length > 1 ? x.a : null, x.skip ? 'skip' : x.cube ? 'cube-' + x.k : x.k, plain(x.r)].filter((v) => v != null).join('\t')).join('\n')], { type: 'text/plain;charset=utf-8' })); a.download = name;
       document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
     } catch (e) { log('❌ log export failed: ' + e.message, 'err'); }
   }
-  function paintLog() {                                              // a new log line only appends a row: no rebuild of the panel or the list
-    const box = root && root.querySelector('.ma-log'), f = cfg.logFilter || 'all', all = Log.all(), i = all.indexOf(lastRow);
-    if (!box || !lastRow || f === 'skips' || i < 0 || logView !== 'automator' || masterOn()) return false;
-    const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30, add = all.slice(i + 1).filter((r) => (f === 'all' || r.k === f) && logHit(r));
-    if (logQ || box.querySelectorAll('.ma-ll').length + add.length > logLim) fillLog(box);       // a search or a full page: redraw the list (it is at most a page long)
-    else add.forEach((r) => { const d = logDay(r.at); if (d && d !== logDayLbl) { logDayLbl = d; box.append(h('div', { class: 'ma-lday' }, d)); } box.append(logRow(r)); });
-    lastRow = all[all.length - 1]; if (stick) box.scrollTop = box.scrollHeight;
-    schedule(4000); return true;                                     // the filter counts catch up a moment later
-  }
-  function tActivity() {
-    const cubeOk = !!cubeLogCap(); if (!cubeOk) logView = 'automator';
-    const cube = logView === 'cube', f = cube ? logCF : effFilter(), master = masterOn(), all = Log.all(); lastRow = all[all.length - 1] || null;
-    const src = srcRows(cube), cnt = (k) => src.filter((r) => r.k === k).length, cs = (k) => src.filter((r) => r.src === k).length, l = Diag.last(), nSkip = Object.values(Diag.counts).reduce((a, b) => a + b, 0);
-    const chipDefs = cube ? [['all', 'All', src.length], ['pvp', 'PvP', cs('pvp')], ['sa', 'SA', cs('sa')], ['pve', 'PvE', cs('pve')], ['sys', 'Sys', cs('sys')], ['warn', 'Warnings', cnt('warn')], ['err', 'Errors', cnt('err')]]
-      : [['all', 'All', src.length], ['dmg', 'Hits', cnt('dmg')], ['skill', 'Skills', cnt('skill')], ['warn', 'Warnings', cnt('warn')], ['err', 'Errors', cnt('err')], ...(master ? [] : [['skips', 'Skips', nSkip]])];
-    const ib = (ico, tip, fn) => h('button', { type: 'button', class: 'ma-ib', title: tip, 'aria-label': tip, onclick: (e) => { stop(e); fn(); } }, ico);
-    let accts = []; try { accts = Accts.list(); } catch (_) { /* */ }
-    const accBar = accts.length > 1 ? h('div', { class: 'ma-chips', style: { marginBottom: '8px' } }, [['me', 'This account'], ...accts.filter((a) => !a.self).map((a) => [a.pid, a.name]), ['all', 'All accounts']].map(([v, label]) =>
-      h('button', { type: 'button', class: 'ma-chip' + (v === logAcc ? ' on' : ''), onclick: () => { logAcc = v; logLim = LOG_PAGE; draw(); } }, label))) : null;
-    const out = [cubeOk ? h('div', { class: 'ma-lview' }, seg([['automator', 'Automator'], ['cube', 'Cube']], logView, (v) => { logView = v; logLim = LOG_PAGE; })) : null, accBar,
-      cube || master ? null : h('div', { class: 'ma-alert info' }, l.reason ? h('span', {}, h('b', {}, 'Last skip: '), `${l.reason}${l.detail ? ' — ' + l.detail : ''} · ${ago(l.at)}`) : 'Nothing has been skipped. It attacks whenever a boss is up and under its cap.'),
-      h('div', { class: 'ma-lbar' }, h('div', { class: 'ma-chips' }, chipDefs.map(([v, label, n]) => h('button', { type: 'button', class: 'ma-chip' + (v === f ? ' on' : ''), onclick: () => { logLim = LOG_PAGE; if (cube) logCF = v; else { cfg.logFilter = v; saveCfg(); } draw(); } }, label, n ? h('i', {}, n) : null))),
-        f === 'skips' && !cube ? null : h('div', { class: 'ma-lic' }, ib('⬇', 'Export what is shown as a .txt', exportLog), cube || master ? null : ib('🗑', 'Clear the log', () => { if (confirm('Clear the whole log (' + fmtNum(all.length) + ' lines)?')) Log.clear(); })))];
-    if (f === 'skips' && !cube) {
-      const counts = Object.entries(Diag.counts).sort((a, b) => b[1] - a[1]);
-      out.push(counts.length ? h('div', { class: 'ma-chips', style: { marginBottom: '10px' } }, counts.map(([k, n]) => pill(`${k} · ${n}`, 'warn'))) : null);
-      out.push(Diag.events.length ? h('div', { class: 'ma-log' }, Diag.events.slice(-60).map((e) => h('div', { class: 'ma-ll warn' }, h('b', {}, e.t), h('span', {}, e.reason + (e.detail ? ' — ' + e.detail : ''))))) : h('div', { class: 'ma-empty' }, 'No skips recorded.'));
-      out.push(h('div', { class: 'ma-actions', style: { marginTop: '10px' } }, btn('Clear', 'soft', () => { Diag.clear(); draw(); })));
-    } else {
-      const box = h('div', { class: 'ma-log' });
-      out.push(h('input', { class: 'ma-in ma-lq', type: 'search', placeholder: 'Search the log', value: logQ, onclick: stop, oninput: (e) => { logQ = e.target.value; logLim = LOG_PAGE; const b = root.querySelector('.ma-log'); if (b) { fillLog(b); b.scrollTop = b.scrollHeight; } } }));
-      fillLog(box); out.push(box);
-      if (!cube && !master) out.push(note(`${fmtNum(all.length)} lines kept · warnings, errors and info keep up to 2,000, hits and skills the last 300`));
-    }
-    return out;
-  }
+  const foldSw = () => h('label', { class: 'ma-lsw', onclick: stop }, 'Fold hits', h('span', { class: 'ma-sw sm' }, h('input', { type: 'checkbox', checked: ui.fold !== false ? true : null, onclick: stop, onchange: (e) => { ui.fold = e.target.checked; saveUi(); LV.open.clear(); draw(); } }), h('span', { class: 'ma-sl' })));
+  const clearLog = () => { if (confirm('Clear this account\'s log (' + fmtNum(Log.all().length) + ' lines)?')) { Log.clear(); Diag.clear(); draw(); } };
 
+  function tActivity() {
+    const res = stream(), multi = res.multi && res.pids.length > 1, all = issues(), inScope = all.filter((e) => res.pids.includes(e.pid)), brief = [...res.info.values()];
+    for (const p of res.pids) if (p && ui.seen[p] == null) { ui.seen[p] = Date.now(); saveUi(); }   // the first time an account's log is looked at, nothing counts as new
+    LV.total = res.total; const bad = new Map(); for (const e of all) bad.set(e.pid, (bad.get(e.pid) || 0) + 1);
+    const badge = (n) => (n ? h('i', { class: 'ma-bg' }, n) : null);
+    const label = LV.acc === 'all' ? 'All accounts' : (res.info.get(res.pids[0]) || { name: 'This account' }).name, outside = all.filter((e) => !res.pids.includes(e.pid)).length;
+    const pick = (v) => { LV.acc = v; LV.lim = LOG_PAGE; LV.sel = ''; LV.paused = false; LV.menu = ''; draw(); };
+    const scope = brief.length > 1 ? h('div', { class: 'ma-scope' },
+      h('button', { type: 'button', class: 'ma-scope-t', 'aria-haspopup': 'menu', 'aria-expanded': LV.menu === 'scope' ? 'true' : 'false', onclick: (e) => { stop(e); LV.menu = LV.menu === 'scope' ? '' : 'scope'; draw(); } },
+        LV.acc === 'all' ? h('span', { class: 'ma-dots' }, brief.slice(0, 4).map((a) => h('i', { class: 'ma-ad', style: { background: colorOf(a.pid) } }))) : h('i', { class: 'ma-ad', style: { background: colorOf(res.pids[0]) } }), label, badge(outside), h('span', { class: 'ma-ch3' }, '▾')),
+      LV.menu === 'scope' ? h('div', { class: 'ma-scope-m', role: 'menu' },
+        h('button', { type: 'button', class: 'ma-scope-i' + (LV.acc === 'all' ? ' on' : ''), 'data-scope': 'all', onclick: () => pick('all') }, h('span', { class: 'ma-dots' }, brief.slice(0, 4).map((a) => h('i', { class: 'ma-ad', style: { background: colorOf(a.pid) } }))), h('b', {}, 'All accounts'), h('small', {}, 'master log')),
+        brief.map((a) => h('button', { type: 'button', class: 'ma-scope-i' + (LV.acc !== 'all' && res.pids[0] === a.pid ? ' on' : ''), 'data-scope': a.pid, onclick: () => pick(a.self ? 'me' : a.pid) },
+          h('i', { class: 'ma-ad' + (a.open ? '' : ' hol'), style: a.open ? { background: colorOf(a.pid) } : null }), h('b', {}, a.name), bad.get(a.pid) ? badge(bad.get(a.pid)) : a.open ? null : h('small', {}, 'no tab · saved log')))) : null) : null;
+    const attention = inScope.length ? (() => {
+      const top = inScope[0], pk = (multi ? top.a + ' · ' : '') + plain(top.r);
+      return h('div', { class: 'ma-att' + (LV.att ? ' open' : '') },
+        h('div', { class: 'ma-att-h', role: 'button', tabindex: '0', onclick: () => { LV.att = !LV.att; draw(); } },
+          h('i', { class: 'ma-sv ' + GLYPH[top.k] }), h('b', {}, 'Needs attention · ' + inScope.length),
+          LV.att ? h('small', {}, 'Last 24 h · tap a line to jump to it') : h('span', { class: 'ma-att-pk' }, pk, top.n > 1 ? h('i', { class: 'ma-ln' }, '×' + top.n) : null),
+          LV.att ? h('button', { type: 'button', class: 'ma-llk', onclick: (e) => { stop(e); dismiss(inScope); draw(); } }, 'Dismiss all') : null, h('i', { class: 'ma-ch3' }, LV.att ? '▴' : '▾')),
+        LV.att ? inScope.map((e) => h('div', { class: 'ma-att-r', onclick: () => jumpTo(e.rk, e.at) }, h('i', { class: 'ma-sv ' + GLYPH[e.k] }), multi ? h('span', { class: 'ma-lac' }, h('i', { class: 'ma-ad', style: { background: colorOf(e.pid) } }), e.a) : null, h('span', { class: 'ma-lm' }, plain(e.r)),
+          e.n > 1 ? h('span', { class: 'ma-ln' }, '×' + e.n) : null, h('b', { class: 'ma-lt' }, clock(e.r.t)), h('button', { type: 'button', class: 'ma-ix', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: (ev) => { stop(ev); dismiss([e]); draw(); } }, '✕'))) : null);
+    })() : null;
+    const ib = (cls, ico, tip, fn) => h('button', { type: 'button', class: 'ma-ib ' + cls, title: tip, 'aria-label': tip, onclick: (e) => { stop(e); fn(); } }, ico);
+    const more = h('div', { class: 'ma-lmore' }, ib('ma-lmb', '⋯', 'Export, clear, fold', () => { LV.menu = LV.menu === 'more' ? '' : 'more'; draw(); }),
+      LV.menu === 'more' ? h('div', { class: 'ma-scope-m ma-lmm', role: 'menu' },
+        h('button', { type: 'button', class: 'ma-scope-i', onclick: () => { LV.menu = ''; exportLog(); draw(); } }, h('b', {}, 'Export what is shown (.txt)')),
+        res.own ? h('button', { type: 'button', class: 'ma-scope-i', onclick: () => { LV.menu = ''; clearLog(); } }, h('b', {}, 'Clear this account\'s log'), h('small', {}, label + ' only')) : null,
+        h('div', { class: 'ma-scope-i sw' }, h('b', {}, 'Fold hits'), foldSw())) : null);
+    const c = res.counts, pills = [['all', c.all], ['problems', c.problems], ['combat', c.combat], ...(cubeLogCap() ? [['cube', c.cube]] : []), ...(res.own ? [['skips', c.skips]] : [])];
+    const box = h('div', { class: 'ma-log', onscroll: (e) => { const b = e.currentTarget, end = nearEnd(b); if (end && LV.paused) { LV.paused = false; LV.newN = 0; const f = root.querySelector('.ma-lfoot'); if (f) f.replaceWith(footNode()); } else if (!end && !LV.paused) { LV.paused = true; LV.pauseAt = Date.now(); LV.newN = 0; const f = root.querySelector('.ma-lfoot'); if (f) f.replaceWith(footNode()); } } }, listNodes(res));
+    const nTotal = fmtNum(Log.all().length);
+    return [h('div', { class: 'ma-act' },
+      UIM.note ? h('div', { class: 'ma-alert info' }, UIM.note) : null, attention,
+      h('div', { class: 'ma-lsr' }, scope,
+        h('input', { class: 'ma-in ma-lq', type: 'search', placeholder: multi ? 'Search all accounts' : 'Search the log', value: LV.q, onclick: stop, oninput: (e) => { LV.q = e.target.value; LV.lim = LOG_PAGE; LV.paused = false; refill(); } }),
+        ib('ma-lx', '⬇', 'Export what is shown as a .txt', exportLog), res.own ? ib('ma-lcl', '🗑', 'Clear this account\'s log', clearLog) : null, more),
+      h('div', { class: 'ma-lp' }, h('div', { class: 'ma-chips' }, pills.map(([v, n]) => h('button', { type: 'button', class: 'ma-chip' + (v === res.f ? ' on' : ''), onclick: () => { cfg.logFilter = v; saveCfg(); LV.lim = LOG_PAGE; LV.paused = false; LV.sel = ''; draw(); } }, FLAB[v], n ? h('i', {}, n) : null))), foldSw()),
+      h('div', { class: 'ma-lbox' }, box, footNode()),
+      note(multi ? (brief.some((a) => !a.open && !a.self) ? brief.filter((a) => !a.open && !a.self).map((a) => a.name).join(', ') + ' ha' + (brief.filter((a) => !a.open && !a.self).length === 1 ? 's' : 've') + ' no tab open: ' + 'its lines come from its saved log and are greyed. ' : '') + 'Clear and Skips belong to one account, so they only show on that account.'
+        : `${nTotal} lines kept · warnings, errors and info keep up to 2,000, hits and skills the last 300. Cube lines sit in the same stream. Skip reasons are the dimmed rows: this account only, and gone after a reload.`))];
+  }
   const BUILD = { tasks: tTasks, home: tHome, bosses: tBosses, loot: tLoot, settings: tSettings, activity: tActivity };
   function scroller(el) { for (let n = el && el.parentElement; n; n = n.parentElement) { const o = getComputedStyle(n).overflowY; if ((o === 'auto' || o === 'scroll') && n.scrollHeight > n.clientHeight) return n; } return null; }
   /* A redraw builds the tab off-screen first. For the automatic ones (a timer, a status change) the page is only touched when the result
@@ -7143,28 +7375,30 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   function draw(auto) {
     if (!root || !shown || !root.isConnected) return;
     let body; try { body = BUILD[tab]() } catch (e) { body = [h('div', { class: 'ma-alert' }, 'panel error: ' + e.message)]; console.warn('[automator] panel', e); }
-    const bar = acctBar(), next = [tabsBar(), h('div', { class: 'ma-body' }, ...[].concat(body).filter(Boolean)), footer()].filter(Boolean);
+    const bar = tab === 'activity' ? null : acctBar(), next = [tabsBar(), h('div', { class: 'ma-body' }, ...[].concat(body).filter(Boolean)), footer()].filter(Boolean);
     const tmp = document.createElement('div'); tmp.append(...next);
     const sig = tab + '\u0003' + sigOf(tmp) + '\u0004' + (bar ? bar.outerHTML : '');
     if (auto === true && sig === lastSig && root.firstChild) return;
     lastSig = sig;
+    const oldTabs = root.querySelector('.ma-tabs'), tabsLeft = oldTabs ? oldTabs.scrollLeft : 0;
     const sc = scroller(root), top = sc ? sc.scrollTop : 0, pl = root.querySelector('.ma-log'), stick = !pl || pl.scrollTop + pl.clientHeight >= pl.scrollHeight - 30, lt = pl ? pl.scrollTop : 0;
     root.replaceChildren(...next); mountBar(bar);
     if (sc) sc.scrollTop = top;
-    const nl = root.querySelector('.ma-log'); if (nl) nl.scrollTop = stick ? nl.scrollHeight : lt;      // the log keeps its place in the same frame (newest line is at the bottom: follow it unless you scrolled up)
+    const nl = root.querySelector('.ma-log'); if (nl) nl.scrollTop = stick ? nl.scrollHeight : lt;
+    const tb = root.querySelector('.ma-tabs'); if (tb) { tb.scrollLeft = tabsLeft; const on = tb.querySelector('.on'); if (on && tb.scrollWidth > tb.clientWidth && (on.offsetLeft < tb.scrollLeft || on.offsetLeft + on.offsetWidth > tb.scrollLeft + tb.clientWidth)) tb.scrollLeft = on.offsetLeft + on.offsetWidth - tb.clientWidth + 6; fadeTabs(tb); }      // the log keeps its place in the same frame (newest line is at the bottom: follow it unless you scrolled up)
   }
   const typing = () => root && root.contains(document.activeElement) && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
   function schedule(ms) { if (drawT) return; drawT = setTimeout(() => { drawT = 0; if (typing() || document.hidden) schedule(1500); else draw(true); }, ms || 400); }
-  if (typeof Core.on === 'function') Core.on('cube:log', () => { if (shown && logView === 'cube') schedule(600); });   // Cube Suite logged something (any tab): the Cube view re-reads it
+  if (typeof Core.on === 'function') Core.on('cube:log', () => { if (shown && tab === 'activity') schedule(600); });   // Cube Suite logged something (any tab): the Cube view re-reads it
   if (typeof Core.on === 'function') Core.on('caps:changed', (d) => { if (shown && d && (d.added || []).some((n) => n.startsWith('preset.') || n === 'cube.log.get')) schedule(300); });   // a preset addon loaded late
-  UI.hook((what) => { if (!shown) return; if (what === 'scan') { if (tab === 'bosses') paintScan(); return; } if (what === 'log' && tab === 'activity' && paintLog()) return; if (what === undefined || what === 'status' || what === 'tasks' || DIRTY_TAB[what] === tab) schedule(); });
+  UI.hook((what) => { if (!shown) return; if (what === 'scan') { if (tab === 'bosses') paintScan(); return; } if ((what === 'log' || what === 'diag') && tab === 'activity' && paintLog()) return; if (what === undefined || what === 'status' || what === 'tasks' || DIRTY_TAB[what] === tab) schedule(); });
   let beat = 0;
-  setInterval(() => { if (!shown || !root || !root.isConnected || document.hidden) return; if (++beat % 3 === 0 && (tab === 'home' || tab === 'tasks' || tab === 'settings' || (tab === 'bosses' && ui.bsec === 'dungeons' && cubeSt()) || (tab === 'activity' && (logView === 'cube' || masterOn()))) && !typing()) draw(true); }, 1000);   // overview: vitals + timers refresh every 3 s
+  setInterval(() => { if (!shown || !root || !root.isConnected || document.hidden) return; if (++beat % 3 === 0 && (tab === 'home' || tab === 'tasks' || tab === 'settings' || (tab === 'bosses' && ui.bsec === 'dungeons' && cubeSt()) || (tab === 'activity' && LV.acc !== 'me')) && !typing()) draw(true); }, 1000);   // overview: vitals + timers refresh every 3 s
 
   function register() {
     Core.float.add({ id: ID, title: 'Automator', icon: '🤖', order: 40, width: 560,
       render(el) { root = h('div', { class: 'ma-root' }); el.replaceChildren(root); shown = true; draw(); },
-      onShow() { shown = true; }, onHide() { shown = false; } });
+      onShow() { shown = true; if (tab === 'activity') enterAct(); }, onHide() { shown = false; if (tab === 'activity') leaveAct(); } });
   }
   return { register, draw };
 })();
