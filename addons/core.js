@@ -2886,7 +2886,8 @@
   //   Core.realm.url(pid, path) the address that opens pid's runner (a stub page; runner-boot.js loads `path` through that account's own jar)
   //   Core.realm.bridge()       true when the loader gave this page the Tampermonkey request bridge (a runner needs it)
   //   Core.realm.probe()        asks the bridge for the login page and reports what came back: { bridge, status, setCookieVisible, headers }
-  //                             setCookieVisible false = this Tampermonkey build hides Set-Cookie from the script, runners cannot sign in by themselves
+  //                             setCookieVisible false = the bridge's default (fetch) mode hides Set-Cookie from the script. setCookieVisibleXhr says whether `fetch: false` (XHR mode, loader 4.1.4+) shows it:
+//                             true = runners switch to that mode by themselves; false too = this Tampermonkey build hides Set-Cookie altogether and runners cannot sign in
   // Core.runners   one small channel (BroadcastChannel 'core-runners', NOT per account) that carries STATUS ONLY between all of the
   //                user's tabs and hidden runner frames: which accounts are open, where their runner lives, and what each one is doing. Nothing else ever travels on it.
   //   Core.runners.publish({ ...fields })   merge fields into this tab's status (e.g. { auto: true, state: 'RUNNING', line: '...' }) and send it
@@ -2903,12 +2904,17 @@
     async function probe() {
       const f = gm();
       if (!f) return { bridge: false, locksPatched: !REALM || !!(root.navigator && root.navigator.locks && root.navigator.locks.__coreRealm) };
-      try {
-        const r = await f({ method: 'GET', url: origin() + '/game_login.php', anonymous: true, redirect: 'manual' });
+      const ask = async (extra) => {                                  // the login page, anonymous, as the bridge asks Tampermonkey for it
+        const r = await f(Object.assign({ method: 'GET', url: origin() + '/game_login.php', anonymous: true, redirect: 'manual' }, extra));
         const lines = String(r.headers || '').split(/\r?\n/).filter(Boolean);
         const names = [...new Set(lines.map((l) => (/^([^\s:;=]+):/.exec(l) || [])[1]).filter(Boolean).map((x) => x.toLowerCase()))];
-        const cookieLike = lines.some((l) => /^set-cookie\s*:/i.test(l) || /^[^\s:;=]+=[^;]*(;|$)/.test(l));
-        return { bridge: true, status: r.status, setCookieVisible: cookieLike, headers: names, locksPatched: !REALM || !!(root.navigator && root.navigator.locks && root.navigator.locks.__coreRealm) };
+        return { status: r.status, visible: lines.some((l) => /^set-cookie\s*:/i.test(l) || /^[^\s:;=]+=[^;]*(;|$)/.test(l)), headers: names };
+      };
+      try {
+        const a = await ask({});
+        let b = null; try { b = await ask({ fetch: false }); } catch (_) { /* an older loader ignores the field */ }
+        return { bridge: true, status: a.status, setCookieVisible: a.visible, setCookieVisibleXhr: b ? b.visible : null, headers: a.headers, headersXhr: b ? b.headers : null,
+          locksPatched: !REALM || !!(root.navigator && root.navigator.locks && root.navigator.locks.__coreRealm) };
       } catch (e) { return { bridge: true, error: String((e && e.message) || e) }; }
     }
     return { active: !!REALM, pid: REALM || null, name: rn, url, bridge: () => !!gm(), probe };
