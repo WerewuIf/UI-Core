@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Core (addon loader)
 // @namespace    https://example.local/
-// @version      4.1.1
+// @version      4.1.2
 // @description  Tiny bootstrap: loads Core from GitHub and keeps it up to date by itself, like the addons.
 // @match        https://demonicscans.org/*
 // @run-at       document-start
@@ -33,6 +33,9 @@
  *   - Without the grants (or if the page blocks inline scripts) this file behaves exactly like 4.0: no bridge, no runners.
  *   - In a runner tab runner-boot.js (next to core.js) runs BEFORE core.js: it signs that account in and writes its page into the tab.
  *
+ * 4.1.2: refuses to start in a document that is not http(s) (about:blank, srcdoc, blob:) and in a runner frame without core_profile (core.js refuses too, so an older
+ * loader is covered as well).
+ *
  * Keep core.js and this file at the repo ROOT, next to addons.json. This file only needs a new @version
  * (and a Tampermonkey update) if CORE_URL or this bootstrap logic itself changes.
  * ========================================================================== */
@@ -41,6 +44,12 @@
 
   // Everything below up to "end of page side" runs in the PAGE (see the note above), or right here when there is no bridge.
   function pageSide(root, bridgeToken) {
+  // Not in a document that is not a real page (about:blank, srcdoc, blob:), and not in a runner frame (id core-runner-<pid>) that was not asked to be a runner (no
+  // core_profile in its address): there it would run as the user's OWN account inside a frame meant for another, and the real runner start would never happen.
+  try {
+    const proto = root.location && root.location.protocol, fe = root.frameElement;
+    if ((proto !== 'http:' && proto !== 'https:') || (fe && /^core-runner-/.test(String(fe.id || '')) && !new URLSearchParams(root.location.search).get('core_profile'))) return;
+  } catch (_) { /* a frame we cannot look at is not ours */ }
   // ONE loader per page, whichever JavaScript world it runs in. window globals are NOT shared between Tampermonkey's sandbox and the page (Chrome:
   // unsafeWindow cannot see what the injected script set), but the DOM is: a marker on <html> is how a second copy sees the first. Without it the
   // sandbox ran a second Core next to the page's own (two docks, every addon twice).
@@ -191,7 +200,7 @@
     }, 4000);
   }
 
-  root.__coreBoot = { version: '4.1.1', url: CORE_URL, check, pending, readyVersion };
+  root.__coreBoot = { version: '4.1.2', url: CORE_URL, check, pending, readyVersion };
 
   function startCore() {
   const saved = ls.get(K);
@@ -226,6 +235,10 @@
   // ---- Tampermonkey side ------------------------------------------------------------------------------------------------------------------
   const gmx = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest
     : (typeof GM !== 'undefined' && GM && typeof GM.xmlHttpRequest === 'function' ? GM.xmlHttpRequest.bind(GM) : null);
+  try {                                                                       // the same refusal as at the top of pageSide, before any bridge is set up for a document that will not use it
+    const proto = sandbox.location && sandbox.location.protocol, fe = sandbox.frameElement;
+    if ((proto !== 'http:' && proto !== 'https:') || (fe && /^core-runner-/.test(String(fe.id || '')) && !new URLSearchParams(sandbox.location.search).get('core_profile'))) return;
+  } catch (_) { /* */ }
   if (!gmx || !sandbox.BroadcastChannel) { pageSide(sandbox, null); return; }   // @grant none behaviour: exactly 4.0
 
   const token = Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2);
