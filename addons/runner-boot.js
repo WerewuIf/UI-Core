@@ -245,6 +245,18 @@
   //     session the site no longer knows can pin an old token). Any other refusal (a wrong password) is tried ONCE: a login that cannot succeed is never repeated.
   const TOKEN_EXPIRED_RE = /security token|token (has )?expired|csrf|refresh the page/i;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function sessionVerdict() {
+    try {
+      jar.clear();
+      await (await jarFetch('/game_login.php')).text();
+      const first = jar.names().slice(), before = {}; first.forEach((n) => { before[n] = jar.get(n); });
+      if (!first.length) return 'the site sent no cookie that the runner can read: Set-Cookie is not visible to the userscript, see Core.realm.probe()';
+      await (await jarFetch('/game_login.php')).text();
+      const replaced = first.filter((n) => jar.get(n) !== before[n]);
+      if (replaced.length) return 'the site did not recognise the saved cookie (' + replaced.join(', ') + ' was replaced on the next request): the userscript manager is not sending the runner\'s cookies';
+      return 'the session cookie does come back to the site, so the token itself is being refused: a security check of the site, not the session';
+    } catch (e) { return 'the cookie check could not run: ' + ((e && e.message) || e); }
+  }
   let loginJob = null;
   async function loginFlow() {
     const c = credentials();
@@ -259,7 +271,11 @@
       if (!TOKEN_EXPIRED_RE.test(why)) break;
       warn('sign-in said: ' + why + (n < 2 ? ' (reading the form again)' : ''));
     }
-    throw new Error('sign-in failed: ' + (why || 'no login form found'));
+    // A token that is refused again and again is not a stale token: say what the session does. Two reads of the login page from an empty jar: is a cookie received at
+    // all, and does the site recognise it on the next request (a site that gets a cookie back keeps the session; one that gets none starts a new one each time)?
+    let diag = '';
+    if (TOKEN_EXPIRED_RE.test(why)) diag = ' (' + await sessionVerdict() + ')';
+    throw new Error('sign-in failed: ' + (why || 'no login form found') + diag);
   }
   function login() {
     if (!loginJob) { const job = loginFlow(); const done = () => { if (loginJob === job) loginJob = null; }; job.then(done, done); loginJob = job; }
