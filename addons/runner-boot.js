@@ -83,6 +83,14 @@
 
   /* ------------------------------------------------------------------ request layer --- */
   const bridge = () => { if (typeof root.__coreGM !== 'function') throw new Error('the Tampermonkey request bridge is missing (install the 4.1+ loader and allow its @grant)'); return root.__coreGM; };
+  // Which way the bridge asks Tampermonkey to make the request. An `anonymous` request may run through fetch, and fetch never shows a reply's Set-Cookie to a script: the
+  // runner then reads the login page, gets no cookie, and every sign-in dies with "Your security token expired". `fetch: false` asks for XHR mode, which does show it. The
+  // runner tests both on an empty jar (findCookieMode) and keeps the one that works (core:gmxhr, per browser, not per account). Either way the request stays anonymous.
+  const gmXhr = {
+    get on() { try { return root.localStorage.getItem('core:gmxhr') === '1'; } catch (_) { return false; } },
+    set(v) { try { if (v) root.localStorage.setItem('core:gmxhr', '1'); else root.localStorage.removeItem('core:gmxhr'); } catch (_) { /* */ } },
+  };
+  const send = (req) => { if (gmXhr.on) req.fetch = false; return bridge()(req); };
   const REDIRECT = new Set([301, 302, 303, 307, 308]);
   function parseHeaders(raw) {
     const h = new Headers();
@@ -126,7 +134,7 @@
       if (creds !== 'omit') { const c = jar.header(); if (c) h.cookie = c; }
       if (!h.referer) h.referer = loc.origin + loc.pathname + loc.search.replace(/[?&]core_profile=[^&]*/, '').replace(/^&/, '?');
       if (method !== 'GET' && method !== 'HEAD' && !h.origin) h.origin = ORIGIN;
-      const job = bridge()({ method, url: url.href, headers: h, body: enc.data, anonymous: true, redirect: 'manual' });
+      const job = send({ method, url: url.href, headers: h, body: enc.data, anonymous: true, redirect: 'manual' });
       const r = await (signal ? Promise.race([job, new Promise((_, rej) => signal.addEventListener('abort', () => rej(new DOMException('The operation was aborted.', 'AbortError')), { once: true }))]) : job);
       jar.ingest(r.headers);
       hops.push(url.href);
@@ -250,18 +258,31 @@
       jar.clear();
       await (await jarFetch('/game_login.php')).text();
       const first = jar.names().slice(), before = {}; first.forEach((n) => { before[n] = jar.get(n); });
-      if (!first.length) return 'the site sent no cookie that the runner can read: Set-Cookie is not visible to the userscript, see Core.realm.probe()';
+      if (!first.length) return 'the site sent no cookie that the runner can read, in fetch mode or in XHR mode: this Tampermonkey build hides Set-Cookie from the script, so no sign-in can work; run Core.realm.probe() in the console and send its result';
       await (await jarFetch('/game_login.php')).text();
       const replaced = first.filter((n) => jar.get(n) !== before[n]);
       if (replaced.length) return 'the site did not recognise the saved cookie (' + replaced.join(', ') + ' was replaced on the next request): the userscript manager is not sending the runner\'s cookies';
       return 'the session cookie does come back to the site, so the token itself is being refused: a security check of the site, not the session';
     } catch (e) { return 'the cookie check could not run: ' + ((e && e.message) || e); }
   }
+  // From an empty jar: does the login page's reply show a cookie? If not, try the other request mode; if neither does, leave the mode as it was.
+  async function readsSetCookie() { jar.clear(); await (await jarFetch('/game_login.php')).text(); return jar.names().length > 0; }
+  async function findCookieMode() {
+    const was = gmXhr.on;
+    try {
+      if (await readsSetCookie()) return true;
+      gmXhr.set(!was);
+      if (await readsSetCookie()) { warn('Set-Cookie is only visible in ' + (!was ? 'XHR' : 'fetch') + ' mode: using that'); return true; }
+    } catch (e) { warn('looking for a request mode that shows Set-Cookie failed', e); }
+    gmXhr.set(was); jar.clear();
+    return false;
+  }
   let loginJob = null;
   async function loginFlow() {
     const c = credentials();
     if (!c) throw new Error('no saved login for player ' + PID + ': save it in the Account Switcher and tick "I\'m signed in as this account" once (that teaches Core the player id)');
     let why = '';
+    if (!jar.names().length) await findCookieMode();
     for (let n = 0; n < 3; n++) {
       if (n === 1) await sleep(300);
       if (n === 2) jar.clear();
