@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.0',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.1',
   // Offered to other addons through Core capabilities (guides/REFERENCE.md §9, "Capabilities"):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.19.0';
+const ID = 'automator', VERSION = '1.19.1';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -7122,6 +7122,10 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   const cubeRowOf = (l) => ({ t: l.time, at: l.at, src: l.source, k: l.level === 'error' ? 'err' : l.level === 'warn' ? 'warn' : 'info', msg: String(l.msg == null ? '' : l.msg), cube: true });
   const colorOf = (pid) => { if (ui.pal[pid] == null) { ui.pal[pid] = Object.keys(ui.pal).length % PAL.length; saveUi(); } return PAL[ui.pal[pid] % PAL.length]; };
   const KINDS = { dmg: 'combat', skill: 'combat', warn: 'problems', err: 'problems' };
+  /* Cube Suite writes a line for every scan it makes ("node 7 - scanning...", "still locked", "already cleared - skipping", "Available PvP nodes ..."): dozens a minute.
+   * Those are kept out of All (and out of its number); warnings, errors, joins, hits and results still show there, and the Cube view and the search show everything. */
+  const CUBE_QUIET = /scanning|still locked|now available|confirmed clear|already (cleared|participated|committed|at cap|at the new cap|dead|occupying|in match|assigned)|skipping|skipped|available (pvp|sa|pve) nodes|cooldown (active|cleared)|committed to a match|checking for idle captains|no (free captains|live enemies)|recovery sweep|waits for its first|nothing is fought|damage not yet visible|layout read/i;
+  const quietCube = (r) => r.cube && r.k === 'info' && CUBE_QUIET.test(String(r.msg || ''));
   const FLAB = { all: 'All', problems: 'Problems', combat: 'Combat', cube: 'Cube', skips: 'Skips' };
   const GLYPH = { info: 'i', dmg: 'i', skill: 'i', ok: 'o', warn: 'w', err: 'e' };
 
@@ -7174,7 +7178,8 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
       const hits = [];
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i]; if (!r) continue;
-        const g = KINDS[r.k]; counts.all++; if (g) counts[g]++; if (isCube) counts.cube++;
+        const g = KINDS[r.k], quiet = isCube && quietCube(r); if (!quiet) counts.all++; if (g) counts[g]++; if (isCube) counts.cube++;
+        if (quiet && f === 'all' && !q) continue;
         if (f === 'problems' ? g !== 'problems' : f === 'combat' ? g !== 'combat' || isCube : f === 'cube' ? !isCube : f === 'skips') continue;
         if (q && !hay(r).includes(q)) continue;
         hits.push(r);
@@ -7200,18 +7205,24 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   }
   const bossOf = (x) => { if (x.r.bn) return { n: x.r.bn, p: x.r.bp }; const m = /⚔️\s*(.+?) · .*?\brem ([\d.]+)%/.exec(plain(x.r)); return m ? { n: m[1], p: Number(m[2]) } : null; };   // (a line from before the fields existed: read once from its text)
   const isCombat = (x) => !x.cube && !x.skip && (x.k === 'dmg' || x.k === 'skill');
-  function foldRows(rows) {                                          // two or more combat lines in a row (same account) become one line
+  const monsterOf = (x) => { const b = bossOf(x); return b && b.n ? String(b.n).trim() : ''; };
+  function foldRows(rows) {                                          // two or more combat lines in a row on the SAME monster (same account) become one line; another monster starts a new one
     if (ui.fold === false) return rows;
-    const out = []; let run = [];
+    const out = []; let run = [], mon = '';
     const flush = () => {
       if (run.length < 2) out.push(...run);
       else {
         const hits = run.filter((x) => x.k === 'dmg'), b = hits.map(bossOf).filter(Boolean).pop();
-        out.push({ fold: true, items: run, pid: run[0].pid, a: run[0].a, off: run[0].off, at: run[0].at, t: run[0].t, hits: hits.length, skills: run.length - hits.length, boss: b ? b.n : '', pct: b && Number.isFinite(b.p) ? b.p : null, key: 'f|' + run[0].key });
+        out.push({ fold: true, items: run, pid: run[0].pid, a: run[0].a, off: run[0].off, at: run[0].at, t: run[0].t, hits: hits.length, skills: run.length - hits.length, boss: mon || (b ? b.n : ''), pct: b && Number.isFinite(b.p) ? b.p : null, key: 'f|' + run[0].key });
       }
-      run = [];
+      run = []; mon = '';
     };
-    for (const x of rows) { if (isCombat(x)) { if (run.length && run[0].pid !== x.pid) flush(); run.push(x); } else { flush(); out.push(x); } }
+    for (const x of rows) {
+      if (!isCombat(x)) { flush(); out.push(x); continue; }
+      const m = monsterOf(x);
+      if (run.length && (run[0].pid !== x.pid || (m && mon && m !== mon))) flush();   // a line with no monster name (a skill line) stays with the run it follows
+      run.push(x); if (m && !mon) mon = m;
+    }
     flush(); return out;
   }
 
