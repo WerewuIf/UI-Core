@@ -216,9 +216,8 @@
   }
   // Same flow the Account Switcher uses: read the login form (csrf_token and all), fill it, post it where the form says. A reply that still has a
   // password field or #login-container is a failed login. The jar keeps whatever Set-Cookie the replies carried.
-  async function login() {
-    const c = credentials();
-    if (!c) throw new Error('no saved login for player ' + PID + ': save it in the Account Switcher and tick "I\'m signed in as this account" once (that teaches Core the player id)');
+  // ONE attempt: { ok, source } or { why } (the site's own words for what it refused).
+  async function loginAttempt(c) {
     let why = '';
     for (const u of ['/game_login.php', '/signin.php']) {
       let page; try { page = await jarFetch(u); } catch (_) { continue; }
@@ -234,11 +233,37 @@
       const res = await jarFetch(new URL(form.getAttribute('action') || u, loc.origin + u).href, { method: 'POST', body, redirect: 'follow' });
       const text = await res.text();
       const d2 = new DOMParser().parseFromString(text, 'text/html');
-      if (!d2.querySelector('input[type="password"]') && !isLoginPage(text)) return c.source;
+      if (!d2.querySelector('input[type="password"]') && !isLoginPage(text)) return { ok: true, source: c.source };
       why = [...d2.querySelectorAll('.error, p.error, .alert, [role="alert"]')].map((e) => e.textContent.trim()).filter(Boolean).join(' ') || ('HTTP ' + res.status);
       break;
     }
+    return { why };
+  }
+  // The login form's token belongs to the session the page that carried it started, and the site keeps ONE: every fresh read of the form replaces it. So
+  //   - there is only ever one sign-in in flight per runner (the boot and Core's own re-login used to run side by side and spoil each other's token), and
+  //   - a reply that says the token expired is answered with a fresh read of the form and a second post; if that fails too, once more from an empty jar (a
+  //     session the site no longer knows can pin an old token). Any other refusal (a wrong password) is tried ONCE: a login that cannot succeed is never repeated.
+  const TOKEN_EXPIRED_RE = /security token|token (has )?expired|csrf|refresh the page/i;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let loginJob = null;
+  async function loginFlow() {
+    const c = credentials();
+    if (!c) throw new Error('no saved login for player ' + PID + ': save it in the Account Switcher and tick "I\'m signed in as this account" once (that teaches Core the player id)');
+    let why = '';
+    for (let n = 0; n < 3; n++) {
+      if (n === 1) await sleep(300);
+      if (n === 2) jar.clear();
+      const r = await loginAttempt(c);
+      if (r.ok) return r.source;
+      why = r.why;
+      if (!TOKEN_EXPIRED_RE.test(why)) break;
+      warn('sign-in said: ' + why + (n < 2 ? ' (reading the form again)' : ''));
+    }
     throw new Error('sign-in failed: ' + (why || 'no login form found'));
+  }
+  function login() {
+    if (!loginJob) { const job = loginFlow(); const done = () => { if (loginJob === job) loginJob = null; }; job.then(done, done); loginJob = job; }
+    return loginJob;
   }
 
   /* ------------------------------------------------------------------ navigation guard --- */
