@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.3',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.4',
   // Offered to other addons through Core capabilities (guides/REFERENCE.md §9, "Capabilities"):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.19.3';
+const ID = 'automator', VERSION = '1.19.4';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -287,16 +287,16 @@ const Accts = (() => {
     // The per-account run flag is authoritative. The runner's BroadcastChannel heartbeat can be a few seconds old.
     let auto = self ? !!Run.wanted() : !!(d && d.auto);
     if (!self) { try { auto = !!((Core.store.at(pid, ID + '-state', { def: {} }).get() || {}).run); } catch (_) { /* keep the last published value */ } }
-    let framePending = false, frameAge = 0;
+    let framePending = false, frameAge = 0, viewError = '';
     // Runner iframes are hosted by the original page, even when this panel is inside a viewed account.
     // Inspect that host document so every account view sees the same pending-frame age.
-    if (!self) { try { const hostDoc = window.top && window.top.document ? window.top.document : document; const f = hostDoc.getElementById('core-runner-' + pid); framePending = !!f; frameAge = f ? Math.max(0, Date.now() - (Number(f.dataset.coreRunnerStartedAt) || Date.now())) : 0; } catch (_) { /* */ } }
+    if (!self) { try { const hostDoc = window.top && window.top.document ? window.top.document : document; const f = hostDoc.getElementById('core-runner-' + pid); framePending = !!f; frameAge = f ? Math.max(0, Date.now() - (Number(f.dataset.coreRunnerStartedAt) || Date.now())) : 0; viewError = f && f.dataset.coreViewError || ''; } catch (_) { /* */ } }
     let line = d && d.line || '';
     if (!self && !line) { try { const rows = Core.store.at(pid, ID + '-log', { def: [] }).get() || []; const l = rows[rows.length - 1]; if (l) line = String(l.m).slice(0, 140); } catch (_) { /* */ } }
     const b = self ? bossNow() : d && d.boss ? { name: d.boss, pct: Number(d.pct) || 0 } : null;
     let sess = d ? String(d.sess || '') : ''; if (self) { try { sess = String(Guard.info().faulted || ''); } catch (_) { sess = ''; } }
     const coreReady = !!(e && e.data && e.data.core && e.data.core.ready);
-    return { pid, name, self, open: !!e, coreReady, runner: !!(e && e.realm), frame: !!(e && e.frame) || framePending, framePending, frameAge, state: self ? Status.get() : d ? d.state : '', auto, line, boss: b ? b.name : '', pct: b ? b.pct : 0, sess };
+    return { pid, name, self, open: !!e, coreReady, runner: !!(e && e.realm), frame: !!(e && e.frame) || framePending, framePending, frameAge, viewError, state: self ? Status.get() : d ? d.state : '', auto, line, boss: b ? b.name : '', pct: b ? b.pct : 0, sess };
   }
   function setAuto(pid, on) {
     Core.store.at(pid, ID + '-state', { def: {} }).update((st) => { st.run = !!on; });
@@ -1833,10 +1833,19 @@ const BuildKit = (() => {
       try {
         const after = await readTeam(), changes = Kit.positionChanges(before, after), pn = (inv) => (after.n && after.n[String(inv)]) || '';
         const base = Prog.sub('Sigils', changes.map((c) => 'Move sigils · ' + (pn(c.to) ? 'to ' + pn(c.to) + ' (' + c.pos + ')' : c.pos))); let k = 0;
+        // What each position's OLD pet wears is read once, before anything moves. Reading it as the moves go would be wrong whenever pets trade places (two pets swapping, or a
+        // cycle of three): the first move has already changed what the next position's old pet wears, so the second move would carry the first one's sigil back again.
+        const olds = new Map();
+        for (const c of changes) for (const slot of Kit.SLOTS) { const key = c.from + '|' + slot; if (olds.has(key)) continue; try { olds.set(key, await sigilInfo(c.from, slot)); } catch (e) { olds.set(key, { error: e }); } }
+        // What each NEW pet is to end up wearing. A pet that is wanted to keep a sigil must never be the one that gives it up for another position.
+        const need = new Map();
+        for (const c of changes) for (const slot of Kit.SLOTS) { const o = olds.get(c.from + '|' + slot); if (o && !o.error && o.current) need.set(c.to + '|' + slot, o.current.itemId); }
+        const donors = [...new Set(changes.map((c) => c.from))];
         for (const c of changes) {
           if (base >= 0) Prog.go(base + k); k++;
           for (const slot of Kit.SLOTS) {
-            let old; try { old = await sigilInfo(c.from, slot); } catch (e) { notes.push(`${c.pos} ${slot}: ${e.message}`); continue; }
+            const old = olds.get(c.from + '|' + slot);
+            if (!old || old.error) { notes.push(`${c.pos} ${slot}: ${(old && old.error && old.error.message) || 'could not read the sigils'}`); continue; }
             if (!old.current) continue;
             const want = old.current;
             if (base >= 0) Prog.text(base + k - 1, 'Move ' + want.name + ' (' + slot + ') · ' + (pn(c.to) ? 'to ' + pn(c.to) : c.pos));
@@ -1846,12 +1855,22 @@ const BuildKit = (() => {
               let opt = now.options.find((o) => o.itemId === want.itemId);
               if (!opt) { notes.push(`${c.pos}: ${want.name} is not usable on the new pet`); continue; }
               const prev = now.current ? now.current.itemId : null;
-              const u = { pet: c.to, slot, restore: prev, took: want.itemId, name: want.name, petName: pn(c.to), giveBack: opt.available <= 0 ? { pet: c.from, item: want.itemId } : null };
+              // Every copy is worn: an old pet gives its one up (this position's old pet first, then any other old pet wearing it), but only a pet that still wears it NOW (an earlier
+              // move of this carry may already have taken it off or put another there) and that is not itself meant to keep it.
+              let give = null;
+              if (opt.available <= 0) {
+                for (const d of [c.from].concat(donors.filter((x) => x !== c.from))) {
+                  if (need.get(d + '|' + slot) === want.itemId) continue;
+                  const src = await sigilInfo(d, slot);
+                  if (src.current && src.current.itemId === want.itemId) { give = { pet: d, item: want.itemId }; break; }
+                }
+              }
+              const u = { pet: c.to, slot, restore: prev, took: want.itemId, name: want.name, petName: pn(c.to), giveBack: give };
               // Persist the undo intent before the first mutation. An interruption between removing
               // the old sigil and equipping it on the new pet is therefore recoverable as well.
               undo.push(u); try { if (typeof onUndo === 'function') onUndo(u); } catch (_) { /* journaling must not break the carry */ }
               if (opt.available <= 0) {                              // every copy is worn: the old pet gives it up
-                await sigilAct(c.from, slot, null);
+                if (give) await sigilAct(give.pet, slot, null);
                 now = await sigilInfo(c.to, slot); opt = now.options.find((o) => o.itemId === want.itemId);
                 if (!opt || opt.available <= 0) { notes.push(`${c.pos}: no free ${want.name}`); continue; }
               }
@@ -1882,8 +1901,16 @@ const BuildKit = (() => {
         const verify = await sigilInfo(pet, slot);
         return verify.current && String(verify.current.itemId) === target ? { ok: true } : { ok: false, retry: true, message: `${slot}: could not verify the saved sigil` };
       }
+      // An entry is judged against what is on the pet NOW, and what should be there is decided by the entries that came after it. So an older entry
+      // may only run once every newer entry that touches the same pet + slot is completely undone. When a newer one failed half way, its pets are
+      // in an in-between state: an older entry would either put a sigil on the wrong pet or read the in-between sigil as "a newer choice of yours"
+      // and give that slot up for good. The same goes for the sigil itself: with few copies, an older entry on ANOTHER pet could take the last free copy
+      // that the unfinished newer entry still has to get back, and that entry would then fail for ever ("still equipped elsewhere"). So an older entry
+      // waits (kept, in order) while a newer one that shares its pet + slot or its sigil is unfinished, until the next attempt has finished that one.
+      const blocked = new Set(), spots = (u) => [u.pet + '|' + u.slot].concat(u.giveBack ? [u.giveBack.pet + '|' + u.slot] : [], [u.restore, u.took, u.giveBack && u.giveBack.item].filter((x) => x != null).map((x) => 'item|' + x));
       for (const u of list) {
         if (base >= 0) Prog.go(base + k); k++;
+        if (spots(u).some((x) => blocked.has(x))) { spots(u).forEach((x) => blocked.add(x)); remaining.unshift(u); continue; }   // a waiting entry is still pending: the older ones on its pets wait too
         let retry = false;
         try {
           if (u.took) {
@@ -1901,7 +1928,7 @@ const BuildKit = (() => {
             if (src.released) released.push(src.message);
           }
         } catch (e) { retry = true; notes.push(`${u.slot}: ${(e && e.message) || String(e)}`); }
-        if (retry) remaining.push(u);
+        if (retry) { spots(u).forEach((x) => blocked.add(x)); remaining.unshift(u); }   // the journal is oldest-first and is read back newest-first: keep it oldest-first, or every retry would undo in the opposite order
       }
       return { ok: !remaining.length, moved: n, remaining, released, message: notes.join('; ') };
     },
@@ -6526,11 +6553,29 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
   const noteFor = (res, pid) => (res && res.ok !== false ? '' : res && res.reason === 'frame-failed' ? 'Could not start ' + Accts.nameOf(pid) + ' inside this tab.' : res && res.reason === 'live-in-your-tab' ? Accts.nameOf(pid) + ' is already open in another normal tab of yours: switch to that tab.' : res && res.reason === 'view-unavailable' ? 'Account view switching is unavailable on this page.' : 'Could not open ' + Accts.nameOf(pid) + '.');
   function say(msg) { UIM.note = msg; clearTimeout(UIM.t); if (msg) UIM.t = setTimeout(() => { UIM.note = ''; draw(); }, 7000); }
   function openAcct(pid) { let res = null; try { res = Accts.openRunner(pid); } catch (_) { res = { ok: false, reason: 'error' }; } UIM.menu = false; say(noteFor(res || { ok: false }, pid)); draw(); }
-  function viewAcct(pid) { let res = null; try { res = Core.runners && Core.runners.view ? Core.runners.view(pid, { path: '/stats.php', name: Accts.nameOf(pid), addon: ID }) : { ok: false, reason: 'view-unavailable' }; } catch (_) { res = { ok: false, reason: 'error' }; } UIM.menu = false; if (!res || res.ok === false) say(noteFor(res || { ok: false }, pid)); else say(''); draw(); }
+  function viewAcct(pid) {
+    let res = null; const name = Accts.nameOf(pid);
+    try {
+      const row = Accts.list().find((x) => x.pid === String(pid));
+      // A runner that never reported has no Automator panel to switch to: "click to inspect" shows its page as it is, with a way back (Core.runners.inspect).
+      if (row && notReporting(row) && Core.runners && Core.runners.inspect) res = Core.runners.inspect(pid, { path: '/stats.php', name });
+      else res = Core.runners && Core.runners.view ? Core.runners.view(pid, { path: '/stats.php', name, addon: ID }) : { ok: false, reason: 'view-unavailable' };
+    } catch (_) { res = { ok: false, reason: 'error' }; }
+    UIM.menu = false;
+    if (!res || res.ok === false) say(noteFor(res || { ok: false }, pid));
+    else if (res.pending && !(Core.runners.viewing && String(Core.runners.viewing()) === String(pid))) say('Opening ' + name + '… a first start can take a minute.');   // the page is not switched until that runner has reported: say so instead of looking dead
+    else say('');
+    draw();
+  }
+  // view() gave up waiting (the runner never reported, or its Automator panel never opened): say so on the panel the user is still looking at
+  if (typeof Core.on === 'function') Core.on('runners:view-failed', (e) => { const pid = String((e && e.pid) || ''); if (!pid) return; say(Accts.nameOf(pid) + (e.reason === 'panel-not-ready' ? ': its Automator panel did not open in time. Click the account to try again.' : ' did not report in time. Click it to inspect the page.')); draw(); });
   const accDot = (r) => (r.self ? (Run.wanted() ? 'running' : '') : !r.open ? (r.auto || r.framePending ? 'waiting' : 'none') : /FIGHT|RUN|DUEL|SCAN|GRAVE|SWITCH|PLAN|FARM/.test(r.state || '') ? 'running' : r.auto ? 'waiting' : '');
+  // A cold start (the loader, runner-boot.js, Core, the sign-in and the first page, all over the network) can take a good while: the line says "slow" after 20 s and only calls
+  // the runner lost after a minute with no heartbeat. Core.runners.notReportingMs is the same number, so the two never disagree.
+  const SLOW_START_MS = 20000, notReporting = (r) => !!r.framePending && !r.coreReady && r.frameAge > ((Core.runners && Core.runners.notReportingMs) || 60000);
   // one short status line per account (the dropdown and the Accounts card share it)
   function acctLine(r) {
-    if (!r.self && !r.open) return r.framePending ? (r.frameAge > 15000 ? 'Runner not reporting · click to inspect' : 'Starting…') : r.auto ? 'Auto on · starting runner' : 'Not running';
+    if (!r.self && !r.open) return r.framePending ? (notReporting(r) ? 'Runner not reporting · click to inspect' : r.frameAge > SLOW_START_MS ? 'Starting… slow, still waiting' : 'Starting…') : r.auto ? 'Auto on · starting runner' : 'Not running';
     if (!r.self && r.open && r.coreReady && !r.state && !r.boss && !r.line && !r.sess) return r.auto ? 'Runner online · waiting for Automator' : 'Runner online · Auto off';
     if (r.sess === 'signedout') return 'Signed out · resumes by itself';
     if (r.sess) return 'Paused · ' + r.sess;
