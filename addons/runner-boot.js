@@ -75,6 +75,7 @@
       get(n) { const c = live()[n]; return c ? c.value : null; },
       docGet() { return Object.entries(live()).filter(([, c]) => !c.httpOnly).map(([k, c]) => k + '=' + c.value).join('; '); },
       docSet(str) { jar.ingest('set-cookie: ' + str); },
+      put(name, value) { map[name] = { value: String(value), httpOnly: true, expires: null }; save(); },       // a cookie the runner chose itself (see seedSession)
       clear() { map = {}; save(); },
     };
     return jar;
@@ -238,12 +239,16 @@
       const user = form.querySelector('input[name="email"], input[name="username"], input[type="email"]') || form.querySelector('input[type="text"]');
       body.set((user && user.name) || 'email', c.email); body.set(pw.name || 'password', c.password);
       const sub = form.querySelector('[type="submit"][name]'); body.set(sub ? sub.name : 'submit', (sub && sub.value) || 'Sign In');
-      const res = await jarFetch(new URL(form.getAttribute('action') || u, loc.origin + u).href, { method: 'POST', body, redirect: 'follow' });
+      const postUrl = new URL(form.getAttribute('action') || u, loc.origin + u).href;
+      const res = await jarFetch(postUrl, { method: 'POST', body, redirect: 'follow' });
       const text = await res.text();
       const d2 = new DOMParser().parseFromString(text, 'text/html');
       if (!d2.querySelector('input[type="password"]') && !isLoginPage(text)) return { ok: true, source: c.source };
       why = [...d2.querySelectorAll('.error, p.error, .alert, [role="alert"]')].map((e) => e.textContent.trim()).filter(Boolean).join(' ') || ('HTTP ' + res.status);
-      break;
+      // The site ANSWERED the post by sending the runner on (a redirect) and had no complaint, yet the next page is the login form again: the login was accepted and what it
+      // gave the runner (its auth cookie, on that redirect) never arrived. Which request mode shows that cookie is something only the login itself can tell.
+      let moved = false; try { moved = !!res.redirected || new URL(res.url).pathname !== new URL(postUrl).pathname; } catch (_) { /* */ }
+      return { why, accepted: moved && /^HTTP \d+$/.test(why) };
     }
     return { why };
   }
@@ -253,49 +258,85 @@
   //     session the site no longer knows can pin an old token). Any other refusal (a wrong password) is tried ONCE: a login that cannot succeed is never repeated.
   const TOKEN_EXPIRED_RE = /security token|token (has )?expired|csrf|refresh the page/i;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // No cookie in either mode is what a manager that hides Set-Cookie looks like AND what a site that sets none before sign-in looks like (a token checked another way): from here the two
+  // cannot be told apart, so the text says both and lists the facts (status, header NAMES per mode) that would separate them.
+  const noCookieVerdict = (facts, tried) => 'the runner saw no Set-Cookie of the site, in fetch mode or in XHR mode' + (facts ? ' [' + facts + ']' : '') + (tried ? '; a PHPSESSID chosen by the runner was tried, in both request modes, and the sign-in did not hold' : '')
+    + '. That is how a userscript manager that hides Set-Cookie from scripts looks, and also how a site that sets no cookie before sign-in looks: the runner cannot tell the two apart. If set-cookie is missing from the header lists, only a change of userscript manager (or its settings) can help in the first case'
   async function sessionVerdict() {
     try {
       jar.clear();
       await (await jarFetch('/game_login.php')).text();
       const first = jar.names().slice(), before = {}; first.forEach((n) => { before[n] = jar.get(n); });
-      if (!first.length) return 'the site sent no cookie that the runner can read, in fetch mode or in XHR mode: this Tampermonkey build hides Set-Cookie from the script, so no sign-in can work; run Core.realm.probe() in the console and send its result';
+      if (!first.length) return noCookieVerdict('', false);
       await (await jarFetch('/game_login.php')).text();
       const replaced = first.filter((n) => jar.get(n) !== before[n]);
       if (replaced.length) return 'the site did not recognise the saved cookie (' + replaced.join(', ') + ' was replaced on the next request): the userscript manager is not sending the runner\'s cookies';
       return 'the session cookie does come back to the site, so the token itself is being refused: a security check of the site, not the session';
     } catch (e) { return 'the cookie check could not run: ' + ((e && e.message) || e); }
   }
-  // From an empty jar: does the login page's reply show a cookie? If not, try the other request mode; if neither does, leave the mode as it was.
+  // From an empty jar: does the login page's reply show a cookie? If not, try the other request mode; if neither does, leave the mode as it was and say what each mode
+  // returned (status and the NAMES of the headers: a Set-Cookie that is missing from that list is hidden or never sent). { ok } or { ok: false, text }.
   async function readsSetCookie() { jar.clear(); await (await jarFetch('/game_login.php')).text(); return jar.names().length > 0; }
+  async function rawLoginPage(xhr) {
+    const req = { method: 'GET', url: ORIGIN + '/game_login.php', headers: { accept: 'text/html' }, anonymous: true, redirect: 'manual' };
+    if (xhr) req.fetch = false;
+    try {
+      const r = await bridge()(req);
+      const names = [...new Set(String(r.headers || '').split(/\r?\n/).map((l) => (/^([^\s:;=]+)\s*:/.exec(l) || [])[1]).filter(Boolean).map((x) => x.toLowerCase()))];
+      return (xhr ? 'XHR mode' : 'fetch mode') + ': HTTP ' + r.status + ', headers: ' + (names.join(', ') || 'none');
+    } catch (e) { return (xhr ? 'XHR mode' : 'fetch mode') + ': ' + ((e && e.message) || e); }
+  }
   async function findCookieMode() {
     const was = gmXhr.on;
     try {
-      if (await readsSetCookie()) return true;
+      if (await readsSetCookie()) return { ok: true };
       gmXhr.set(!was);
-      if (await readsSetCookie()) { warn('Set-Cookie is only visible in ' + (!was ? 'XHR' : 'fetch') + ' mode: using that'); return true; }
+      if (await readsSetCookie()) { warn('Set-Cookie is only visible in ' + (!was ? 'XHR' : 'fetch') + ' mode: using that'); return { ok: true }; }
     } catch (e) { warn('looking for a request mode that shows Set-Cookie failed', e); }
     gmXhr.set(was); jar.clear();
-    return false;
+    return { ok: false, text: (await rawLoginPage(false)) + ' | ' + (await rawLoginPage(true)) };
+  }
+  // Neither mode shows the site's Set-Cookie to the script. A PHP site adopts a session id the CLIENT sends when it does not know it (session.use_strict_mode off), so the
+  // runner chooses its own PHPSESSID and sends it with every request: the session then exists without the runner ever reading a Set-Cookie. If the site is strict, or keeps the login
+  // in another cookie, this changes nothing and the sign-in fails as before (the failure page says so).
+  let seeded = false;
+  function seedSession() {
+    const a = new Uint8Array(16); try { root.crypto.getRandomValues(a); } catch (_) { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); }
+    jar.clear(); jar.put('PHPSESSID', Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('')); seeded = true;
   }
   let loginJob = null;
   async function loginFlow() {
     const c = credentials();
     if (!c) throw new Error('no saved login for player ' + PID + ': save it in the Account Switcher and tick "I\'m signed in as this account" once (that teaches Core the player id)');
-    let why = '';
-    if (!jar.names().length) await findCookieMode();
-    for (let n = 0; n < 3; n++) {
-      if (n === 1) await sleep(300);
-      if (n === 2) jar.clear();
-      const r = await loginAttempt(c);
-      if (r.ok) return r.source;
-      why = r.why;
-      if (!TOKEN_EXPIRED_RE.test(why)) break;
-      warn('sign-in said: ' + why + (n < 2 ? ' (reading the form again)' : ''));
+    let why = '', facts = '', blind = false;
+    if (!jar.names().length) { const f = await findCookieMode(); if (!f.ok) { facts = f.text; blind = true; seedSession(); } }
+    const rounds = async () => {
+      let last = { why: '' };
+      for (let n = 0; n < 3; n++) {
+        if (n === 1) await sleep(300);
+        if (n === 2) { jar.clear(); if (seeded) seedSession(); }
+        last = await loginAttempt(c);
+        if (last.ok || !TOKEN_EXPIRED_RE.test(last.why)) return last;
+        warn('sign-in said: ' + last.why + (n < 2 ? ' (reading the form again)' : ''));
+      }
+      return last;
+    };
+    let r = await rounds();
+    if (r.ok) return r.source;
+    // The login PAGE showed no cookie in either mode, so the mode could not be learned from it (a site that keeps its token in the form sets nothing there). The login itself can still
+    // set a cookie that ONE mode shows. The site accepted the login and the runner is still signed out: try once in the other mode and keep the one that works. Never after a refusal.
+    if (blind && r.accepted) {
+      const was = gmXhr.on; gmXhr.set(!was); jar.clear(); seedSession();
+      const r2 = await rounds();
+      if (r2.ok) { warn('the sign-in only works in ' + (!was ? 'XHR' : 'fetch') + ' mode: using that'); return r2.source; }
+      gmXhr.set(was); r = r2;
     }
+    why = r.why;
     // A token that is refused again and again is not a stale token: say what the session does. Two reads of the login page from an empty jar: is a cookie received at
     // all, and does the site recognise it on the next request (a site that gets a cookie back keeps the session; one that gets none starts a new one each time)?
     let diag = '';
-    if (TOKEN_EXPIRED_RE.test(why)) diag = ' (' + await sessionVerdict() + ')';
+    // a runner with a session id of its own whose login "worked" but left it signed out (the auth cookie is hidden too) gets a bare "HTTP 200": say why as well
+    if (TOKEN_EXPIRED_RE.test(why) || (seeded && (!why || /^HTTP \d+$/.test(why)))) diag = ' (' + (seeded ? noCookieVerdict(facts, true) : await sessionVerdict()) + ')';
     throw new Error('sign-in failed: ' + (why || 'no login form found') + diag);
   }
   function login() {
