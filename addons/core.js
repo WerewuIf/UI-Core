@@ -2906,13 +2906,33 @@
     const TTL = 30000, HEARTBEAT = 10000;
     let bc = null; try { bc = root.BroadcastChannel ? new root.BroadcastChannel('core-runners') : null; } catch (_) { /* */ }
     const seen = new Map();                 // tab id -> { tab, pid, realm, frame, at, data }
-    let mine = null;                        // this tab's published fields (null until something publishes)
+    let mine = null;                        // this tab's published fields
     let hb = null;
+    const STORE_PREFIX = 'core:runners:status:';
+    const STORE_EVENT = 'core:runners:event';
     const fresh = (x) => Date.now() - x.at < TTL;
     const rows = () => [...seen.values()].filter(fresh).map((x) => ({ pid: x.pid, tab: x.tab, realm: x.realm, frame: !!x.frame, self: x.tab === TAB, age: Date.now() - x.at, data: x.data }));
     const changed = () => { try { dispatch('runners:change', rows()); } catch (_) { /* */ } };
     const msg = (type, extra) => Object.assign({ type, tab: TAB, pid: player.id(), realm: !!REALM, frame: !!root.frameElement, at: Date.now() }, extra);
-    const post = (m) => { try { if (bc) bc.postMessage(m); } catch (_) { /* not cloneable */ } };
+    function receive(m) {
+      if (!m || m.tab === TAB) return;
+      if (m.type === 'status') {
+        const old = seen.get(m.tab);
+        if (!old || Number(m.at) > Number(old.at)) { seen.set(m.tab, m); changed(); }
+      } else if (m.type === 'bye') { if (seen.delete(m.tab)) changed(); }
+      else if (m.type === 'hello') announce();             // a tab just opened: tell it where we are
+      else if (m.type === 'close' && REALM && String(m.pid) === REALM) { try { root.close(); } catch (_) { /* */ } }
+    }
+    // BroadcastChannel is the fast path. The per-tab storage record is a fallback for browser/userscript
+    // contexts where channels do not cross an iframe boundary or are unavailable in the page world.
+    const post = (m) => {
+      try { if (bc) bc.postMessage(m); } catch (_) { /* not cloneable */ }
+      try {
+        if (m.type === 'status') root.localStorage.setItem(STORE_PREFIX + TAB, JSON.stringify(m));
+        else if (m.type === 'bye') root.localStorage.removeItem(STORE_PREFIX + TAB);
+        else if (m.type === 'close') root.localStorage.setItem(STORE_EVENT, JSON.stringify(Object.assign({}, m, { nonce: Math.random() })));
+      } catch (_) { /* storage can be denied; BroadcastChannel remains the fast path */ }
+    };
     function announce() { if (mine) { const m = msg('status', { data: mine }); seen.set(TAB, m); post(m); changed(); } }
     function publish(fields) {
       mine = Object.assign(mine || {}, fields || {});
@@ -2920,17 +2940,20 @@
       if (!hb) hb = setInterval(announce, HEARTBEAT);
       return mine;
     }
-    if (bc) {
-      bc.onmessage = (e) => {
-        const m = e.data; if (!m || m.tab === TAB) return;
-        if (m.type === 'status') { seen.set(m.tab, m); changed(); }
-        else if (m.type === 'bye') { if (seen.delete(m.tab)) changed(); }
-        else if (m.type === 'hello') announce();                       // a tab just opened: tell it where we are
-        else if (m.type === 'close' && REALM && String(m.pid) === REALM) { try { root.close(); } catch (_) { /* */ } }
-      };
-      post(msg('hello'));
-    }
+    if (bc) bc.onmessage = (e) => receive(e.data);
+    root.addEventListener('storage', (e) => {
+      if (e.key === STORE_EVENT && e.newValue) { try { receive(JSON.parse(e.newValue)); } catch (_) { /* malformed old value */ } return; }
+      if (e.key && e.key.startsWith(STORE_PREFIX)) {
+        const tab = e.key.slice(STORE_PREFIX.length);
+        if (!e.newValue) { if (seen.delete(tab)) changed(); return; }
+        try { receive(JSON.parse(e.newValue)); } catch (_) { /* malformed old value */ }
+      }
+    });
+    post(msg('hello'));
     root.addEventListener('pagehide', () => post(msg('bye')));
+    // Presence belongs to Core, not to the Automator addon. This reports that the account's
+    // isolated page reached Core even if an addon is disabled, still loading, or failed to start.
+    publish({ core: { ready: true, api: API, frame: !!root.frameElement } });
     const pick = (pid) => {
       const mineRows = rows().filter((r) => String(r.pid) === String(pid));
       return mineRows.sort((a, b) => (b.realm - a.realm) || (a.age - b.age))[0] || null;
@@ -2940,6 +2963,80 @@
      * all sit side by side in the one tab. Reloading the tab ends them; the Automator opens the ones that are switched on again when it starts. */
     const host = () => { try { if (root.top && root.top !== root && root.top.document) return root.top; } catch (_) { /* cross-origin: stay here */ } return root; };
     const frameOf = (pid) => { try { return host().document.getElementById('core-runner-' + pid); } catch (_) { return null; } };
+    // Account POV uses the runner's real isolated page. The iframe owns the selected account's
+    // cookies, game data, Automator state and UI; showing it full-screen makes every tab (Tasks,
+    // Loot, Settings, Loadout, Activity, etc.) operate in that account's own context.
+    let viewing = null;                  // { pid, style, ariaHidden, tabIndex, hostCard, hostVisibility }
+    const automatorCard = (doc) => {
+      try {
+        const cards = [...doc.querySelectorAll('.core-modal.show .core-modal-card')];
+        return cards.find((card) => card.querySelector('.ma-root')) || null;
+      } catch (_) { return null; }
+    };
+    const hRemoveResize = (fn) => { try { host().removeEventListener('resize', fn); } catch (_) { /* */ } };
+    function hideView() {
+      if (!viewing) return false;
+      const f = frameOf(viewing.pid);
+      if (f) {
+        f.style.cssText = viewing.style;
+        if (viewing.ariaHidden == null) f.removeAttribute('aria-hidden'); else f.setAttribute('aria-hidden', viewing.ariaHidden);
+        f.tabIndex = viewing.tabIndex;
+        if (f.__coreViewObserver) { try { f.__coreViewObserver.disconnect(); } catch (_) { /* */ } f.__coreViewObserver = null; }
+        if (f.__coreViewResizeHandler) { try { hRemoveResize(f.__coreViewResizeHandler); } catch (_) { /* */ } f.__coreViewResizeHandler = null; }
+      }
+      if (viewing.hostCard && viewing.hostCard.isConnected) viewing.hostCard.style.visibility = viewing.hostVisibility;
+      viewing = null;
+      return true;
+    }
+    function showAccountFrame(pid, f, h, childCard) {
+      const hostCard = automatorCard(h.document);
+      const modal = childCard && childCard.closest('.core-modal');
+      if (viewing && viewing.pid !== pid) hideView();
+      if (!viewing) viewing = {
+        pid,
+        style: f.dataset.coreViewBaseStyle || f.dataset.coreRunnerBaseStyle || f.style.cssText,
+        ariaHidden: f.getAttribute('aria-hidden'),
+        tabIndex: f.tabIndex,
+        hostCard,
+        hostVisibility: hostCard ? hostCard.style.visibility : '',
+      };
+      else if (viewing.hostCard !== hostCard) {
+        if (viewing.hostCard && viewing.hostCard.isConnected) viewing.hostCard.style.visibility = viewing.hostVisibility;
+        viewing.hostCard = hostCard;
+        viewing.hostVisibility = hostCard ? hostCard.style.visibility : '';
+      }
+      // Keep the original Automator underneath the account view, but do not let it show through
+      // or receive focus/clicks. Restoring it is handled by hideView() when Main is selected.
+      if (hostCard) hostCard.style.visibility = 'hidden';
+      const resize = () => {
+        if (!viewing || viewing.pid !== pid || !f.isConnected) return;
+        const vw = h.innerWidth || h.document.documentElement.clientWidth || 1280;
+        const vh = h.innerHeight || h.document.documentElement.clientHeight || 900;
+        f.style.width = vw + 'px';
+        f.style.height = vh + 'px';
+      };
+      const vw = h.innerWidth || h.document.documentElement.clientWidth || 1280;
+      const vh = h.innerHeight || h.document.documentElement.clientHeight || 900;
+      f.title = 'Viewing account ' + pid;
+      f.setAttribute('aria-hidden', 'false');
+      f.tabIndex = 0;
+      f.style.cssText = 'position:fixed;left:0;top:0;width:' + vw + 'px;height:' + vh + 'px;border:0;opacity:1;pointer-events:auto;z-index:2147483646;background:#10131a;';
+      if (!f.__coreViewResizeHandler) {
+        f.__coreViewResizeHandler = resize;
+        try { h.addEventListener('resize', resize); } catch (_) { f.__coreViewResizeHandler = null; }
+      }
+      // Closing the selected account's Automator panel returns to the host account, rather than
+      // leaving the user on an unrelated game page inside the runner.
+      if (!f.__coreViewObserver && h.MutationObserver && modal) {
+        try {
+          f.__coreViewObserver = new h.MutationObserver(() => {
+            if (viewing && viewing.pid === pid && !modal.classList.contains('show')) hideView();
+          });
+          f.__coreViewObserver.observe(modal, { attributes: true, attributeFilter: ['class'] });
+        } catch (_) { f.__coreViewObserver = null; }
+      }
+      return true;
+    }
     function open(pid, o = {}) {
       pid = String(pid);
       const live = rows().find((r) => !r.realm && String(r.pid) === pid);
@@ -2952,17 +3049,73 @@
       try {
         f = d.createElement('iframe');
         f.id = 'core-runner-' + pid; f.name = f.id; f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1; f.title = 'Runner ' + pid;
+        f.dataset.coreRunnerStartedAt = String(Date.now());
         f.style.cssText = 'position:fixed;left:-10000px;top:0;width:1280px;height:900px;border:0;opacity:0;pointer-events:none;';   // off screen but laid out (the game page is read by its layout)
+        f.dataset.coreRunnerBaseStyle = f.style.cssText;
         f.src = realm.url(pid, o.path);
         (d.body || d.documentElement).appendChild(f);
       } catch (_) { return { ok: false, reason: 'frame-failed' }; }
       return { ok: true, fresh: true };
     }
+    /* Show the selected account's own isolated page with its Automator panel open. This is a real
+     * account POV swap: all panels and actions run in that account's session, not through the host. */
+    function view(pid, o = {}) {
+      pid = String(pid);
+      const h = host();
+      // The Automator inside a viewed runner delegates view changes to the top page's
+      // controller. That keeps one authoritative `viewing` record and lets the account
+      // selector switch between frames without a separate return toolbar.
+      if (h !== root) {
+        try { const topRunners = h.Core && h.Core.runners; if (topRunners && topRunners !== runners && typeof topRunners.view === 'function') return topRunners.view(pid, o); } catch (_) { /* top Core not ready */ }
+      }
+      // Selecting the account whose page hosts the frames simply reveals that page again.
+      let hostPid = '';
+      try { hostPid = String(h.Core && h.Core.player ? h.Core.player.id() : (!REALM ? player.id() : '')); } catch (_) { hostPid = ''; }
+      if (hostPid && pid === hostPid) { hideView(); return { ok: true, viewing: false, current: true, pid }; }
+      const res = open(pid, o);
+      if (!res || res.ok === false) return res || { ok: false, reason: 'frame-failed' };
+      const f = frameOf(pid);
+      if (!f) return { ok: false, reason: 'frame-failed' };
+      if (viewing && viewing.pid !== pid) hideView();
+      f.dataset.coreViewBaseStyle = f.dataset.coreRunnerBaseStyle || f.style.cssText;
+      const token = String(Date.now()) + ':' + pid + ':' + Math.random();
+      f.dataset.coreViewToken = token;
+      let attempts = 0, requested = false;
+      const openAddon = () => {
+        if (!f.isConnected || f.dataset.coreViewToken !== token) return;
+        try {
+          const w = f.contentWindow, doc = f.contentDocument || (w && w.document);
+          if (o.addon && w && w.__automatorReady && w.Core && w.Core.float && typeof w.Core.float.open === 'function') {
+            let card = automatorCard(doc);
+            if (!card && !requested) {
+              w.Core.float.open(String(o.addon));
+              requested = true;
+              f.dataset.coreViewAddonOpened = String(o.addon);
+            }
+            card = automatorCard(doc);
+            if (!card) throw new Error('Automator panel has not opened yet');
+            if (showAccountFrame(pid, f, h, card)) return;
+          } else if (!o.addon && w && w.Core) {
+            showAccountFrame(pid, f, h, null);
+            return;
+          }
+        } catch (_) { /* the runner or its Automator panel may still be booting */ }
+        if (++attempts < 120) setTimeout(openAddon, 250);
+        else {
+          if (viewing && viewing.pid === pid) hideView();
+          try { f.dataset.coreViewError = 'Automator panel did not become ready'; } catch (_) { /* */ }
+        }
+      };
+      openAddon();
+      return Object.assign({}, res, { viewing: true, pid, pending: !!o.addon });
+    }
     const close = (pid) => {
-      const f = frameOf(String(pid)); if (f) { try { f.remove(); } catch (_) { /* */ } }
-      post(msg('close', { pid: String(pid) }));                    // a runner that is still a tab of its own (opened by an older version) closes itself
+      pid = String(pid);
+      if (viewing && viewing.pid === pid) hideView();
+      const f = frameOf(pid); if (f) { try { f.remove(); } catch (_) { /* */ } }
+      post(msg('close', { pid }));                    // a runner that is still a tab of its own (opened by an older version) closes itself
     };
-    return { publish, list: rows, get: pick, open, close, ttl: TTL };
+    return { publish, list: rows, get: pick, open, view, hideView, viewing: () => viewing ? viewing.pid : null, close, ttl: TTL };
   })();
 
   /* ================================================== coordination (API 6) === */
@@ -4049,7 +4202,7 @@
 
   /* ------------------------------------------------------------ export --- */
   const Core = {
-    __isCore: true, apiLevel: API, version: '3.23.2', debug: false, tabId: TAB,
+    __isCore: true, apiLevel: API, version: '3.23.3', debug: false, tabId: TAB,
     esc, sleep, debounce, fmt, int, compact, parseNum, parseJson,
     on, off, once, emit,
     state, store, storage, player, realm, runners,
