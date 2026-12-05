@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.7',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.8',
   // Offered to other addons through Core capabilities (guides/REFERENCE.md §9, "Capabilities"):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.19.7';
+const ID = 'automator', VERSION = '1.19.8';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -2193,7 +2193,7 @@ const Presets = (() => {
     },
     addPlaced(ids) { const o = originStore.get(); if (!o) return; o.crystalsAttempted = true; if (ids && ids.length) o.placed = Array.from(new Set((o.placed || []).concat(ids.map(String)))); originStore.set(o); UI.dirty(); },
     addMoves(list) { if (!list || !list.length) return; const o = originStore.get(); if (!o) return; o.moves = (o.moves || []).concat(list); originStore.set(o); UI.dirty(); },
-    setMoves(list) { const o = originStore.get(); if (!o) return; o.moves = (list || []).slice(); if (!o.moves.length) delete o.moves; if (!o.sel && !o.crystals && !o.moves.length) originStore.set(null); else originStore.set(o); UI.dirty(); },
+    setMoves(list) { const o = originStore.get(); if (!o) return; const m = (list || []).slice(); if (m.length) o.moves = m; else delete o.moves; if (!o.sel && !o.crystals && !m.length) originStore.set(null); else originStore.set(o); UI.dirty(); },   // m, not o.moves: once the last sigil is back o.moves is deleted, and reading .length of it threw "Cannot read properties of undefined" after the sigils were already restored
     drop(part) {
       const o = originStore.get(); if (!o) return;
       if (part === 'sel') { o.sel = null; o.left = null; o.probe = null; }
