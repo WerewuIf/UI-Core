@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.4',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.5',
   // Offered to other addons through Core capabilities (guides/REFERENCE.md §9, "Capabilities"):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.19.4';
+const ID = 'automator', VERSION = '1.19.5';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -296,7 +296,8 @@ const Accts = (() => {
     const b = self ? bossNow() : d && d.boss ? { name: d.boss, pct: Number(d.pct) || 0 } : null;
     let sess = d ? String(d.sess || '') : ''; if (self) { try { sess = String(Guard.info().faulted || ''); } catch (_) { sess = ''; } }
     const coreReady = !!(e && e.data && e.data.core && e.data.core.ready);
-    return { pid, name, self, open: !!e, coreReady, runner: !!(e && e.realm), frame: !!(e && e.frame) || framePending, framePending, frameAge, viewError, state: self ? Status.get() : d ? d.state : '', auto, line, boss: b ? b.name : '', pct: b ? b.pct : 0, sess };
+    const failed = !self && e && e.data && e.data.failed ? String(e.data.failed) : '';       // the runner's own page said it could not start (loader failure page)
+    return { pid, name, self, open: !!e, coreReady, failed, runner: !!(e && e.realm), frame: !!(e && e.frame) || framePending, framePending, frameAge, viewError, state: self ? Status.get() : d ? d.state : '', auto, line, boss: b ? b.name : '', pct: b ? b.pct : 0, sess };
   }
   function setAuto(pid, on) {
     Core.store.at(pid, ID + '-state', { def: {} }).update((st) => { st.run = !!on; });
@@ -6196,7 +6197,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
 .ma-acc-trig{display:inline-flex;align-items:center;gap:7px;background:#11192d;border:1px solid #27324f;color:#e4ebff;border-radius:12px;padding:5px 10px;font:700 12px Arial,sans-serif;cursor:pointer}.ma-acc-trig:hover{border-color:#3b4a73}
 .ma-acc-menu{position:absolute;z-index:30;right:0;left:auto;top:100%;margin-top:4px;min-width:280px;max-width:90vw;background:#0d1322;border:1px solid #27324f;border-radius:14px;padding:4px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
 .ma-acc-it{display:flex;align-items:center;gap:8px;width:100%;background:none;border:0;color:#cfd8f7;text-align:left;padding:7px 9px;border-radius:10px;font:12px Arial,sans-serif;cursor:pointer}.ma-acc-it:hover{background:rgba(110,168,255,.1)}.ma-acc-it.self{background:rgba(110,168,255,.1)}.ma-acc-t{flex:1;min-width:0}.ma-acc-t b{display:block;font:700 12px Arial,sans-serif;color:#e4ebff}.ma-acc-t small{display:block;margin:2px 0 0;color:#8b97bd;font-size:10.5px}
-.ma-acc-note{position:absolute;right:0;top:100%;margin-top:4px;width:260px;z-index:20}
+.ma-alert.info.ma-acc-note{position:absolute;right:0;top:100%;margin:4px 0 0;width:260px;max-width:calc(100vw - 48px);z-index:20;cursor:pointer;background:#10213f;border-color:#2d4a7f;box-shadow:0 8px 24px rgba(0,0,0,.5)}
 .ma-tag{font:600 10px Arial,sans-serif;font-style:normal;padding:2px 7px;border-radius:99px;background:#1b2542;color:#9db0e8;border:1px solid #27324f;margin-left:6px;vertical-align:1px}.ma-tag.me{color:#7fe0b3;background:#33b57f1f;border-color:#33b57f44}
 .ma-ar{border:1px solid transparent}.ma-ar.self{border-color:#3d57a8;background:rgba(75,109,208,.08)}.ma-ar-bar{width:56px;flex:0 0 auto}.ma-ar-bar .ma-bar{height:5px;margin:0}
 .ma-acc-sum{display:flex;align-items:center;gap:5px;font:400 11px Arial,sans-serif;color:#8b97bd}
@@ -6558,7 +6559,8 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     try {
       const row = Accts.list().find((x) => x.pid === String(pid));
       // A runner that never reported has no Automator panel to switch to: "click to inspect" shows its page as it is, with a way back (Core.runners.inspect).
-      if (row && notReporting(row) && Core.runners && Core.runners.inspect) res = Core.runners.inspect(pid, { path: '/stats.php', name });
+      if (row && row.failed && Core.runners && Core.runners.inspect) res = Core.runners.inspect(pid, { path: '/stats.php', name, failed: row.failed });      // it said why it failed: show that page now, do not wait for a report
+      else if (row && notReporting(row) && Core.runners && Core.runners.inspect) res = Core.runners.inspect(pid, { path: '/stats.php', name });
       else res = Core.runners && Core.runners.view ? Core.runners.view(pid, { path: '/stats.php', name, addon: ID }) : { ok: false, reason: 'view-unavailable' };
     } catch (_) { res = { ok: false, reason: 'error' }; }
     UIM.menu = false;
@@ -6568,13 +6570,14 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     draw();
   }
   // view() gave up waiting (the runner never reported, or its Automator panel never opened): say so on the panel the user is still looking at
-  if (typeof Core.on === 'function') Core.on('runners:view-failed', (e) => { const pid = String((e && e.pid) || ''); if (!pid) return; say(Accts.nameOf(pid) + (e.reason === 'panel-not-ready' ? ': its Automator panel did not open in time. Click the account to try again.' : ' did not report in time. Click it to inspect the page.')); draw(); });
+  if (typeof Core.on === 'function') Core.on('runners:view-failed', (e) => { const pid = String((e && e.pid) || ''); if (!pid) return; say(Accts.nameOf(pid) + (e.reason === 'failed' ? ' failed to start: ' + String(e.message || '').slice(0, 200) + ' Click it to see the page.' : e.reason === 'panel-not-ready' ? ': its Automator panel did not open in time. Click the account to try again.' : ' did not report in time. Click it to inspect the page.')); draw(); });
   const accDot = (r) => (r.self ? (Run.wanted() ? 'running' : '') : !r.open ? (r.auto || r.framePending ? 'waiting' : 'none') : /FIGHT|RUN|DUEL|SCAN|GRAVE|SWITCH|PLAN|FARM/.test(r.state || '') ? 'running' : r.auto ? 'waiting' : '');
   // A cold start (the loader, runner-boot.js, Core, the sign-in and the first page, all over the network) can take a good while: the line says "slow" after 20 s and only calls
   // the runner lost after a minute with no heartbeat. Core.runners.notReportingMs is the same number, so the two never disagree.
   const SLOW_START_MS = 20000, notReporting = (r) => !!r.framePending && !r.coreReady && r.frameAge > ((Core.runners && Core.runners.notReportingMs) || 60000);
   // one short status line per account (the dropdown and the Accounts card share it)
   function acctLine(r) {
+    if (!r.self && r.failed) return 'Runner failed to start · click to see why';
     if (!r.self && !r.open) return r.framePending ? (notReporting(r) ? 'Runner not reporting · click to inspect' : r.frameAge > SLOW_START_MS ? 'Starting… slow, still waiting' : 'Starting…') : r.auto ? 'Auto on · starting runner' : 'Not running';
     if (!r.self && r.open && r.coreReady && !r.state && !r.boss && !r.line && !r.sess) return r.auto ? 'Runner online · waiting for Automator' : 'Runner online · Auto off';
     if (r.sess === 'signedout') return 'Signed out · resumes by itself';
@@ -6590,7 +6593,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
       h('button', { type: 'button', class: 'ma-acc-trig', title: 'Switch the Automator view to another account', onclick: () => { UIM.menu = !UIM.menu; draw(); } }, h('i', { class: 'ma-dot ' + accDot(me) }), 'as ' + me.name, h('span', {}, UIM.menu ? '▴' : '▾')),
       UIM.menu ? h('div', { class: 'ma-acc-menu' }, rows.map((r) => h('button', { type: 'button', class: 'ma-acc-it' + (r.self ? ' self' : ''), 'data-pid': r.pid, onclick: () => { if (r.self) { UIM.menu = false; draw(); } else viewAcct(r.pid); } },
         h('i', { class: 'ma-dot ' + accDot(r) }), h('span', { class: 'ma-acc-t' }, h('b', {}, r.name), h('small', {}, acctLine(r))), r.self ? h('i', { class: 'ma-tag' }, 'viewing') : null))) : null,
-      UIM.note ? h('div', { class: 'ma-alert info ma-acc-note' }, UIM.note) : null);
+      UIM.note ? h('div', { class: 'ma-alert info ma-acc-note', title: 'Click to dismiss', onclick: () => { say(''); draw(); } }, UIM.note) : null);
   }
   // the dropdown lives in Core's title row (next to the close button), not on a row of its own
   function mountBar(bar) {
@@ -6612,7 +6615,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
     const head = h('div', { class: 'ma-trow' }, h('b', { style: { flex: 1, fontSize: '12.5px' } }, '⧉ Copy settings'),
       last ? btn('↶ Undo last copy', 'soft', () => { const n = Copy.undo(); say(n ? 'Put ' + n + ' setting group' + (n === 1 ? '' : 's') + ' back.' : ''); draw(); }) : null,
       btn(CP.open ? 'Close' : 'Copy…', CP.open ? 'soft' : '', () => { CP.open = !CP.open; draw(); }));
-    if (!CP.open) return h('div', { class: 'ma-card' }, head, UIM.note ? h('div', { class: 'ma-note' }, UIM.note) : null);
+    if (!CP.open) return h('div', { class: 'ma-card' }, head);
     const pull = CP.dir === 'pull', srcPid = pull ? CP.src : me, dsts = pull ? [me] : CP.dst;
     const rows = dsts.length ? Copy.diff(srcPid, dsts) : Copy.groups.map((g) => ({ k: g.k, label: g.label, tab: g.tab, n: 0, of: 0, src: '', dst: '' }));
     const ticked = (r) => r.n > 0 && CP.g[r.k] !== false, nOn = rows.filter(ticked).length;
@@ -6649,7 +6652,7 @@ select.ma-in{width:auto;max-width:100%;cursor:pointer;padding-right:4px}
         h('span', { class: 'ma-ar-bar' }, h('div', { class: 'ma-bar' + (r.boss && r.pct >= 100 ? ' done' : '') }, h('i', { style: { width: (r.boss ? Math.max(0, Math.min(100, r.pct)) : 0) + '%' } }))),
         r.self ? sw(() => Run.wanted(), (v) => { if (v) Run.start(); else Run.stop('stopped from the panel'); }, { redraw: false })
                : sw(() => r.auto, (v) => { const res = Accts.setAuto(r.pid, v); say(noteFor(res, r.pid)); draw(); }))),
-      UIM.note ? h('small', { class: 'ma-note' }, UIM.note) : null], { aside: sum });
+    ], { aside: sum });
   }
 
   function tHome() {
