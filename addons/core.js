@@ -2885,9 +2885,7 @@
   //   Core.realm.name(x)        x with the realm suffix (what the browser-wide names became), x itself outside a runner
   //   Core.realm.url(pid, path) the address that opens pid's runner (a stub page; runner-boot.js loads `path` through that account's own jar)
   //   Core.realm.bridge()       true when the loader gave this page the Tampermonkey request bridge (a runner needs it)
-  //   Core.realm.probe()        asks the bridge for the login page and reports what came back: { bridge, status, setCookieVisible, headers }
-  //                             setCookieVisible false = the bridge's default (fetch) mode hides Set-Cookie from the script. setCookieVisibleXhr says whether `fetch: false` (XHR mode, loader 4.1.4+) shows it:
-//                             true = runners switch to that mode by themselves; false too = this Tampermonkey build hides Set-Cookie altogether and runners cannot sign in
+  //   Core.realm.probe()        asks the bridge for the login page and reports what came back: { bridge, status, setCookieVisible, headers } (setCookieVisible false = Tampermonkey showed the script no Set-Cookie)
   // Core.runners   one small channel (BroadcastChannel 'core-runners', NOT per account) that carries STATUS ONLY between all of the
   //                user's tabs and hidden runner frames: which accounts are open, where their runner lives, and what each one is doing. Nothing else ever travels on it.
   //   Core.runners.publish({ ...fields })   merge fields into this tab's status (e.g. { auto: true, state: 'RUNNING', line: '...' }) and send it
@@ -2912,9 +2910,10 @@
       };
       try {
         const a = await ask({});
-        let b = null; try { b = await ask({ fetch: false }); } catch (_) { /* an older loader ignores the field */ }
-        return { bridge: true, status: a.status, setCookieVisible: a.visible, setCookieVisibleXhr: b ? b.visible : null, headers: a.headers, headersXhr: b ? b.headers : null,
+        const out = { bridge: true, status: a.status, setCookieVisible: a.visible, headers: a.headers,
           locksPatched: !REALM || !!(root.navigator && root.navigator.locks && root.navigator.locks.__coreRealm) };
+        try { console.info('[Core.realm.probe] ' + JSON.stringify(out)); } catch (_) { /* a bare call prints the answer too, not only a pending Promise */ }
+        return out;
       } catch (e) { return { bridge: true, error: String((e && e.message) || e) }; }
     }
     return { active: !!REALM, pid: REALM || null, name: rn, url, bridge: () => !!gm(), probe };
@@ -3108,7 +3107,14 @@
         // contentWindow / contentDocument of a frame that has not navigated yet creates the empty about:blank document's script context; whatever is injected
         // into pages then starts in THAT document (no core_profile in its address, so as the user's own account), the window is reused when the frame navigates,
         // and the real runner start is never run. The wait is bounded like the rest.
-        if (!rows().some((r) => r.realm && r.frame && String(r.pid) === pid)) {
+        const failedRow = rows().find((r) => r.realm && r.frame && String(r.pid) === pid && r.data && r.data.failed);
+        if (failedRow) {                // the runner said it failed to start: no point waiting for a report that will not come
+          if (viewing && viewing.pid === pid) hideView();
+          try { f.dataset.coreViewError = String(failedRow.data.failed); } catch (_) { /* */ }
+          try { dispatch('runners:view-failed', { pid, reason: 'failed', message: String(failedRow.data.failed) }); } catch (_) { /* */ }
+          return;
+        }
+        if (!rows().some((r) => r.realm && r.frame && String(r.pid) === pid && !(r.data && r.data.failed))) {
           if (++attempts < 360) setTimeout(openAddon, 250);
           else { if (viewing && viewing.pid === pid) hideView(); try { f.dataset.coreViewError = 'The runner did not report'; } catch (_) { /* */ } try { dispatch('runners:view-failed', { pid, reason: 'not-reporting' }); } catch (_) { /* */ } }
           return;
@@ -3155,7 +3161,8 @@
       showAccountFrame(pid, f, h, null);
       const age = Math.max(0, Date.now() - (Number(f.dataset.coreRunnerStartedAt) || Date.now()));
       let seen = 'still starting';
-      if (age >= NOT_REPORTING_MS) {
+      if (o.failed) seen = String(o.failed).slice(0, 220);
+      else if (age >= NOT_REPORTING_MS) {
         try { const doc = f.contentDocument; const title = String((doc && doc.title) || '').trim(), text = String((doc && doc.body && doc.body.innerText) || '').replace(/\s+/g, ' ').trim().slice(0, 140); seen = (title || text) ? [title, text].filter(Boolean).join(' · ') : 'a blank page'; }
         catch (_) { seen = 'a page that cannot be read'; }
       }
@@ -3163,7 +3170,7 @@
       try {
         const bar = d.createElement('div'); bar.id = INSPECT_BAR;
         bar.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:2147483647;display:flex;gap:8px;align-items:center;max-width:calc(100vw - 24px);padding:7px 10px;border-radius:999px;background:#10131a;color:#e0e4ff;border:1px solid #3b4a73;font:12.5px system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.5);';
-        const label = d.createElement('span'); label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'; label.textContent = (o.name || 'Account ' + pid) + ' did not report · ' + seen;
+        const label = d.createElement('span'); label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'; label.textContent = (o.name || 'Account ' + pid) + (o.failed ? ' failed to start · ' : ' did not report · ') + seen;
         const mk = (text, fn) => { const b = d.createElement('button'); b.type = 'button'; b.textContent = text; b.style.cssText = 'flex:0 0 auto;cursor:pointer;border:1px solid #3b4a73;background:#1a2036;color:#e0e4ff;border-radius:999px;padding:4px 11px;font:700 12px system-ui,sans-serif;'; b.addEventListener('click', fn); return b; };
         bar.append(label, mk('← Back', () => { hideView(); }), mk('Restart runner', () => { hideView(); const old = frameOf(pid); if (old) { try { old.remove(); } catch (_) { /* */ } } open(pid, { path: o.path || '/stats.php', force: true }); }));
         (d.body || d.documentElement).appendChild(bar);
