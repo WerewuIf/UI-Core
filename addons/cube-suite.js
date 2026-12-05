@@ -23,6 +23,9 @@
  * v3.4.2: Fast Run now parses PvP match cards while a node is on cooldown, so a fully cleared dungeon is detected and the mode
  * switches back to Normal automatically (before, a cooled-down node never got allCleared and the reset never fired).
  * ========================================================================== */
+/* v3.10.1: settings and progress are kept PER ACCOUNT (see ACCT below): an alt's runner no longer shares the user's Fast Run / background / PvE caps / status. The user's own
+ * account keeps its existing keys; a runner uses '<key>@<pid>' and starts from the defaults.
+ */
 /* v3.10.0: the Crucible page changed. Its STATE now carries instance_closed, per-node pvp_encounter_id / army_encounter_id / state_meta / monsters_left and the nodes are entered through
  * guild_dungeon_cube_action.php (enter_node, answers with a redirect). (1) The PvE and Shadow army node lists are READ from STATE (type pve / boss with a linked location, type army)
  * instead of fixed ids, so a Cube with another layout is followed; PvP stays 7/8 + Tyrant 9 and logs a warning when STATE disagrees. (2) A closed Cube is only read through its PvE nodes
@@ -104,6 +107,17 @@ Core.module({
   const RUN_KEY = '__dungeonCubeSuite_v3';
   if (window[RUN_KEY]) return null;
   window[RUN_KEY] = true;
+
+  // FIX: per-account storage. The user's own tab and every runner iframe are the SAME origin, so they share one browser-wide localStorage / sessionStorage.
+  // A plain key was therefore ONE value for every account in the browser: an alt's Fast Run, background switch, PvE caps or status overwrote the main
+  // account's (and the Automator handing an alt back switched the main account's background off). Everything that belongs to an account now carries this
+  // suffix: '' for the user's own account (so what it saved before is still found, nothing to migrate) and '@<pid>' in a runner, the same rule the Cube log
+  // key has always followed (the Automator's master log reads 'ds_suite_log_shared_v1@<pid>'). An alt starts from the defaults, not from the main account's values.
+  // Left plain on purpose: the panel's position / collapsed state (a preference of this device) and the Cube's opening times (a fact about the Cube, not the account).
+  const ACCT = Core.realm && Core.realm.active ? '@' + Core.realm.pid : '';
+  // '<id>' of one of THIS account's '<prefix><id><ACCT>' keys, else null (another account's key, or not a key of this kind). Without it a cleanup loop that
+  // matches the prefix alone would delete the other accounts' per-instance data as "old".
+  const ownInstance = (key, prefix) => { if (!key || !key.startsWith(prefix)) return null; const rest = key.slice(prefix.length); return ACCT ? (rest.endsWith(ACCT) ? rest.slice(0, -ACCT.length) : null) : (rest.includes('@') ? null : rest); };
 
   const onCubePage = /\/guild_dungeon_cube\.php$/.test(location.pathname) && !!new URLSearchParams(location.search).get('instance_id');
 
@@ -254,9 +268,9 @@ Core.module({
   const PVP_SLASH_RE = /\bslash\b/i;   // token-generating basic attack
 
   const PVP_TYRANT_NODE_ID      = 9;
-  const PVP_TYRANT_ENABLED_KEY  = 'autocube_pvp_tyrant_enabled_v1';
-  const PVP_TYRANT_AUTO_KEY     = 'ds_suite_tyrant_auto_v1';   // '1' = the Automator asked for Tyrant on for every Cube (cube.tyrant.auto)
-  const PVP_TYRANT_OWNED_KEY    = 'ds_suite_tyrant_owned_v1';  // '1' = the Automator's request is what switched Tyrant on (so letting go switches it off again)
+  const PVP_TYRANT_ENABLED_KEY  = 'autocube_pvp_tyrant_enabled_v1' + ACCT;
+  const PVP_TYRANT_AUTO_KEY     = 'ds_suite_tyrant_auto_v1' + ACCT;   // '1' = the Automator asked for Tyrant on for every Cube (cube.tyrant.auto)
+  const PVP_TYRANT_OWNED_KEY    = 'ds_suite_tyrant_owned_v1' + ACCT;  // '1' = the Automator's request is what switched Tyrant on (so letting go switches it off again)
 
   const SA_SOURCE         = 'game_dash';
   const SA_NODE_URL_BASE  = 'https://demonicscans.org/guild_dungeon_cube_army_enter.php';
@@ -288,8 +302,8 @@ Core.module({
   ].map((e, i) => ({ ...e, offsetMin: (i + 1) * SA_STEP_MIN }));
   const saSchedKey = (e) => `${e.nodeId}:+${e.offsetMin}`;   // stable for a Cube (a clock-time key would move with the server-clock estimate)
 
-  const SA_SCHED_NUKE_KEY    = 'autocube_sa_sched_nuke_v1';
-  const SA_SCHED_HANDLED_KEY = 'autocube_sa_sched_handled_v1';
+  const SA_SCHED_NUKE_KEY    = 'autocube_sa_sched_nuke_v1' + ACCT;
+  const SA_SCHED_HANDLED_KEY = 'autocube_sa_sched_handled_v1' + ACCT;
 
   const SA_SCHED_PREV_KEY = (() => {
     const prevByKey = new Map();
@@ -348,21 +362,21 @@ Core.module({
   const PVE_STARTING_ATTACK_ID = 'power'; // hardcoded bootstrap attack — no longer user-configurable
 
   const PVE_BOOTSTRAP_CONCURRENCY = 5; // parallel battle.php lookups, only for never-seen mobs
-  const PVE_PROFILE_KEY = 'autocube_pve_profiles_v1';        // Normal vs Fast Run settings
+  const PVE_PROFILE_KEY = 'autocube_pve_profiles_v1' + ACCT;        // Normal vs Fast Run settings
   const PVE_MOB_STATE_KEY_PREFIX = 'autocube_pve_mobstate_'; // + instanceId — per-mob damage tracking
 
-  const PVP_FAST_RUN_KEY    = 'autocube_fast_run_v2';   // fast-run node/match targets
-  const SA_PARTICIPATED_KEY = 'sa_participated_v1';     // {nodeId:matchNo} dedup set per instance
-  const MASTER_ENABLED_KEY  = 'ds_suite_master_enabled_v1';
-  const SHARED_MODE_KEY     = 'ds_suite_mode_v1';       // 'normal' | 'fast'
-  const FOLLOW_KEY          = 'ds_suite_follow_v1';     // { id, at }: the Cube a command pinned the engine to (beats the page URL; ignored after 24 h)
-  const BACKGROUND_KEY      = 'ds_suite_background_v1'; // '1' = the engine may run on any page, not only the Cube page
-  const STATUS_KEY          = 'ds_suite_status_v1';     // { at, instanceId, cleared }: published by the engine tab, read by cube.status() in any tab
+  const PVP_FAST_RUN_KEY    = 'autocube_fast_run_v2' + ACCT;   // fast-run node/match targets
+  const SA_PARTICIPATED_KEY = 'sa_participated_v1' + ACCT;     // {nodeId:matchNo} dedup set per instance
+  const MASTER_ENABLED_KEY  = 'ds_suite_master_enabled_v1' + ACCT;
+  const SHARED_MODE_KEY     = 'ds_suite_mode_v1' + ACCT;       // 'normal' | 'fast'
+  const FOLLOW_KEY          = 'ds_suite_follow_v1' + ACCT;     // { id, at }: the Cube a command pinned the engine to (beats the page URL; ignored after 24 h)
+  const BACKGROUND_KEY      = 'ds_suite_background_v1' + ACCT; // '1' = the engine may run on any page, not only the Cube page
+  const STATUS_KEY          = 'ds_suite_status_v1' + ACCT;     // { at, instanceId, cleared }: published by the engine tab, read by cube.status() in any tab
   const POS_KEY             = 'ds_suite_pos_v1';
   const COLLAPSED_KEY       = 'ds_suite_collapsed_v1';
   const PVE_ATTACK_DMG_KEY_PREFIX = 'autocube_pve_attackdmg_';
-  const PVP_ACTIVE_MATCHES_KEY = 'autocube_pvp_active_matches_v1';
-  const LOG_SESSION_KEY = 'ds_suite_log_session_v1';
+  const PVP_ACTIVE_MATCHES_KEY = 'autocube_pvp_active_matches_v1' + ACCT;
+  const LOG_SESSION_KEY = 'ds_suite_log_session_v1' + ACCT;   // sessionStorage is shared by the host tab and its runner iframes too
   const LOG_SHARED_KEY  = 'ds_suite_log_shared_v1' + (Core.realm && Core.realm.active ? '@' + Core.realm.pid : '');   // a runner tab keeps ITS account's log under its own key (the Automator's master log reads 'ds_suite_log_shared_v1@<pid>'); the user's own tab keeps the plain key
   const LOG_SHARED_MAX  = 2000;   // the last lines of EVERY tab, newest last: read by cube.log.get() in any tab (the session copy above is per tab)
 
@@ -596,7 +610,7 @@ Core.module({
     return last;
   }
 
-  const PVE_DISCOVERED_KEY = 'autocube_pve_discovered_v1'; // nodeId -> [normalizedName,...]
+  const PVE_DISCOVERED_KEY = 'autocube_pve_discovered_v1' + ACCT; // nodeId -> [normalizedName,...]
 
   function pveLoadDiscovered() {
     try { return JSON.parse(localStorage.getItem(PVE_DISCOVERED_KEY)) || {}; }
@@ -1887,7 +1901,7 @@ Core.module({
   // The clock alone cannot say "opened for THIS Cube" (a Cube born at 23:00 is past 4 PM but FFA is a day away), so it is remembered per Cube:
   //   capped = this Cube was seen in its capped phase (so its next 4 PM is its own opening)   ffa = FFA has opened for this Cube (never undone)
   // A Cube that already holds more than the capped limit has necessarily been open before (the cap could not have let those joins through), so that counts as opened too.
-  const PVP_FFA_SEEN_KEY = 'ds_pvp_ffa_seen_v2';   // { id, capped, ffa }; the schedule stays the wake-up marker only
+  const PVP_FFA_SEEN_KEY = 'ds_pvp_ffa_seen_v2' + ACCT;   // { id, capped, ffa }; the schedule stays the wake-up marker only
   function pvpReadFfaMark(id) {
     let m = null; try { m = JSON.parse(localStorage.getItem(PVP_FFA_SEEN_KEY)); } catch { /* unreadable = not seen */ }
     return m && typeof m === 'object' && String(m.id ?? '') === id ? { id, capped: m.capped ? 1 : 0, ffa: m.ffa ? 1 : 0 } : { id, capped: 0, ffa: 0 };
@@ -3358,7 +3372,7 @@ Core.module({
     pveInfo(`Copied PvE settings from ${other === 'fast' ? 'Fast Run' : 'Normal'} mode (kept current damage mode: ${keepDamageMode})`);
   }
 
-  function pveMobStateStorageKey(instanceId) { return PVE_MOB_STATE_KEY_PREFIX + instanceId; }
+  function pveMobStateStorageKey(instanceId) { return PVE_MOB_STATE_KEY_PREFIX + instanceId + ACCT; }
 
   function pveLoadMobStateForInstance(instanceId) {
     if (pveMobStateInstanceId === instanceId) return; // already loaded for this instance
@@ -3457,9 +3471,8 @@ Core.module({
     const toRemove = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (!key || !key.startsWith(PVE_ATTACK_DMG_KEY_PREFIX)) continue;
-      const instId = key.slice(PVE_ATTACK_DMG_KEY_PREFIX.length);
-      if (!keep.has(instId)) toRemove.push(key);
+      const instId = ownInstance(key, PVE_ATTACK_DMG_KEY_PREFIX);   // only THIS account's keys: another account's data is not ours to call "old"
+      if (instId != null && !keep.has(instId)) toRemove.push(key);
     }
     toRemove.forEach(k => localStorage.removeItem(k));
     if (toRemove.length) pveInfo(`Pruned ${toRemove.length} stale attack-dmg cache(s) from old dungeon instance(s)`);
@@ -3778,7 +3791,7 @@ Core.module({
   }
 
   function pveAttackDmgStorageKey(instanceId) {
-    return PVE_ATTACK_DMG_KEY_PREFIX + instanceId;
+    return PVE_ATTACK_DMG_KEY_PREFIX + instanceId + ACCT;
   }
 
   function pveLoadAttackDamageHistory(instanceId) {
@@ -4336,9 +4349,8 @@ Core.module({
     const toRemove = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (!key || !key.startsWith(PVE_MOB_STATE_KEY_PREFIX)) continue;
-      const instId = key.slice(PVE_MOB_STATE_KEY_PREFIX.length);
-      if (!keep.has(instId)) toRemove.push(key);
+      const instId = ownInstance(key, PVE_MOB_STATE_KEY_PREFIX);
+      if (instId != null && !keep.has(instId)) toRemove.push(key);
     }
     toRemove.forEach(k => localStorage.removeItem(k));
     if (toRemove.length) pveInfo(`Pruned ${toRemove.length} stale mob-state cache(s) from old dungeon instance(s)`);
