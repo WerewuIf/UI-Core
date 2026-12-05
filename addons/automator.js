@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.6',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.7',
   // Offered to other addons through Core capabilities (guides/REFERENCE.md §9, "Capabilities"):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.19.6';
+const ID = 'automator', VERSION = '1.19.7';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -2400,7 +2400,7 @@ const Presets = (() => {
     if (!explicit && Number(o.retryAt || 0) > Date.now()) return { ok: false, message: 'restore retry is scheduled' };
     { const k = renamePets(o.sel) + renamePets(o.left); if (k) { o.failN = 0; o.failSig = ''; o.retryAt = 0; originStore.set(o); log(`🐾 ${k} remembered pet name${k === 1 ? '' : 's'} updated to the new names (a Mythic awakening renames a pet)`, 'info'); } }
     ensuring = true;
-    const notes = []; let liveSel = null, restoreSel = null, force = why === 'you asked', gearSafe = true;
+    const notes = []; let liveSel = null, restoreSel = null, force = why === 'you asked', gearSafe = true, step = 'start';   // step: which part was running when something threw
     try {
       if (txOrphan()) {
         const h = await healOrphan(why || 'restore', true);
@@ -2462,7 +2462,7 @@ const Presets = (() => {
           let backWhat = '';
           try { const live = liveSel || (o.probe && await Origin.read(o.probe)); if (live) backWhat = Plan.describe(Plan.sigFromSel(live, null), Plan.sigFromSel(o.sel, null)); } catch (_) { /* no detail */ }
           const lab = 'Gear + pets' + (backWhat ? ' · ' + backWhat : ''), ex = Prog.exact(lab);
-          Prog.at('Gear + pets'); if (backWhat) Prog.note('Gear + pets', lab);
+          step = 'gear + pets'; Prog.at('Gear + pets'); if (backWhat) Prog.note('Gear + pets', lab);
           const applyBack = () => withTimeout(Promise.resolve(Core.call('build.apply', { sel: restoreSel || o.sel }, { label: 'Your build', onStep: ex })), 240000, { ok: false, message: 'timed out' });
           let r = await applyBack();
           if (r && r.ok === false && /orphan/i.test(String(r.error || r.message || ''))) {
@@ -2500,7 +2500,7 @@ const Presets = (() => {
             notes.push('crystals: no verified post-apply layout; keeping the saved build rather than guessing');
           }
           if (safe && Origin.get() && Origin.get().crystals) {
-            Prog.at('Crystals · back on their gear');
+            step = 'crystals'; Prog.at('Crystals · back on their gear');
             const r = await withTimeout(BuildKit.crystals.restore(o.crystals, { placed: o.placed }), 240000, { ok: false, message: 'timed out' });
             if (r && r.ok !== false && !(r.skipped || []).length) {
               log(`✅ crystals ${r.moves ? 'put back on their gear' : 'were already as before'}`, 'ok');
@@ -2517,7 +2517,7 @@ const Presets = (() => {
       // need work; write that remainder immediately so a reload never repeats completed moves.
       o = Origin.get();
       if (o && (o.moves || []).length) {
-        Prog.at('Sigils · back on their pets');
+        step = 'sigils'; Prog.at('Sigils · back on their pets');
         const r = await withTimeout(BuildKit.sigils.undo(o.moves), 240000, { ok: false, message: 'timed out', remaining: o.moves });
         Origin.setMoves(r && Array.isArray(r.remaining) ? r.remaining : o.moves);
         if (r && r.released && r.released.length) log(`📌 ${r.released.length} sigil change${r.released.length === 1 ? ' was' : 's were'} left as newer choices (${esc(r.released.join('; '))})`, 'info');
@@ -2560,7 +2560,9 @@ const Presets = (() => {
         left.failN = tries; left.failSig = message; left.retryAt = Date.now() + delay; left.paused = false;
         originStore.set(left); UI.dirty();
       }
-      log('⚠️ restore: ' + esc(message) + ' — the saved build is retained for retry', 'warn');
+      // A bare TypeError ("Cannot read properties of undefined") says nothing about WHERE: name the step and the first stack line that is not this file's own plumbing.
+      const where = String((e && e.stack) || '').split('\n').map((l) => l.trim()).find((l) => /^at /.test(l) && !/withTimeout|restoreNow|exclusive/.test(l)) || '';
+      log('⚠️ restore (' + step + '): ' + esc(message) + (where ? ' [' + esc(where.slice(0, 140)) + ']' : '') + ' — the saved build is retained for retry', 'warn');
       return { ok: false, message };
     } finally { ensuring = false; ownUntil = Date.now() + 2500; Prog.end(); }
   }
