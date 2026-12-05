@@ -28,7 +28,7 @@
  * default cap of a boss is its highest loot requirement, and bosses the roster did not know yet are added. Export .txt writes it all out.
  */
 Core.module({
-  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.5',
+  id: 'automator', name: 'Automator', icon: '🤖', version: '1.19.6',
   // Offered to other addons through Core capabilities (guides/REFERENCE.md §9, "Capabilities"):
   //   automator.status() -> the status string     automator.start() / automator.stop()     automator.scan() -> scan the bosses now
   provides: (api) => api && api.start ? {
@@ -39,7 +39,7 @@ Core.module({
   } : {},
   init(Core) {
 'use strict';
-const ID = 'automator', VERSION = '1.19.5';
+const ID = 'automator', VERSION = '1.19.6';
 const FARM_MARK = '\u2063farm\u2063';          // a task line is written when the task looks; this marks where the farm's state goes, filled in live when the line is drawn (a line saying "queued" while the farm is already checking the graveyard was stale)
 if (window.__automatorLoaded) { console.warn('[automator] already loaded', window.__automatorLoaded); return null; }
 window.__automatorLoaded = VERSION;
@@ -1808,6 +1808,25 @@ const BuildKit = (() => {
     }
     await sleep(GAP); return j;
   }
+  // Which sigil every pet wears, read off the pets pages (each of the three teams lists every pet card): wear = { 'invId|slot': 'Sigil name' }, names = { invId: pet name },
+  // seen = the pets that were read. A page that does not load is not an empty page: its pets are simply not in `seen`, so nothing is concluded about them.
+  async function readWear() {
+    const wear = {}, names = {}, seen = new Set(); let pages = 0;
+    for (const t of ['attack', 'pvp_attack', 'defense']) {
+      let doc; try { doc = parseHtml(await getText(teamUrl(t))); if (Guard.pageState(doc) !== 'ok') continue; } catch (_) { continue; }
+      pages++;
+      doc.querySelectorAll('.pet-card[data-pet-inv-id]').forEach((card) => {
+        const inv = String(card.getAttribute('data-pet-inv-id')), im = card.querySelector('.pet-img-wrap img');
+        if (im && im.getAttribute('alt') && !names[inv]) names[inv] = im.getAttribute('alt').trim();
+        if (seen.has(inv)) return; seen.add(inv);
+        card.querySelectorAll('.pet-sigil-slot.filled').forEach((el) => {
+          const slot = Kit.SLOTS.find((x) => el.classList.contains(x)), b = el.querySelector('.pet-sigil-copy b');
+          if (slot && b && b.textContent.trim()) wear[inv + '|' + slot] = b.textContent.trim();
+        });
+      });
+    }
+    return { wear, names, seen, pages };
+  }
   // the PvE team now: mains by slot and, for each main, its Link 1 / Link 2 pets
   async function readTeam() {
     const doc = parseHtml(await getText(teamUrl('attack'))); if (Guard.pageState(doc) !== 'ok') throw new Error('pets page: ' + Guard.pageState(doc));
@@ -1828,6 +1847,35 @@ const BuildKit = (() => {
   const sigils = {
     ready: () => true,
     team: readTeam,
+    wear: readWear,
+    // A saved Pet Preset that is applied for a boss moves sigils as well (it forces each sigil it wants onto its pets, off whichever pet wears it), and carry() knows nothing about
+    // that. before = await sigils.wear() taken before the apply. Every pet + slot whose sigil is different now becomes one journal entry (all with one batch id), so a restore puts
+    // every one of them back where it was, whoever wore it. Never throws.
+    async noteChanges(before, onUndo) {
+      const notes = [], undo = [];
+      try {
+        const after = await readWear(); if (!before || !before.seen || !after) return { ok: true, moved: 0, undo, message: '' };
+        const changed = [];
+        for (const inv of before.seen) {
+          if (!after.seen.has(inv)) continue;                                // not read both times: nothing can be said about it
+          for (const slot of Kit.SLOTS) { const b = before.wear[inv + '|' + slot] || null, a = after.wear[inv + '|' + slot] || null; if (b !== a) changed.push({ inv, slot, b, a }); }
+        }
+        if (!changed.length) return { ok: true, moved: 0, undo, message: '' };
+        const batch = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        for (const c of changed) {
+          const pn = after.names[c.inv] || before.names[c.inv] || '';
+          try {
+            const info = await sigilInfo(c.inv, c.slot), all = (info.current ? [info.current] : []).concat(info.options), idOf = (nm) => { const x = all.find((o) => o.name === nm); return x ? x.itemId : null; };
+            const restore = c.b == null ? null : idOf(c.b), took = c.a == null ? null : idOf(c.a);
+            if (c.b != null && restore == null) { notes.push(`${pn || c.inv} ${c.slot}: ${c.b} is not one of your sigils any more`); continue; }
+            if (c.a != null && took == null) { notes.push(`${pn || c.inv} ${c.slot}: could not tell which sigil ${c.a} is`); continue; }
+            const u = { pet: c.inv, slot: c.slot, restore, took, name: took ? c.a : '', petName: pn, batch };
+            undo.push(u); try { if (typeof onUndo === 'function') onUndo(u); } catch (_) { /* journaling must not break the note */ }
+          } catch (e) { notes.push(`${pn || c.inv} ${c.slot}: ${(e && e.message) || String(e)}`); }
+        }
+        return { ok: !notes.length, moved: undo.length, undo, message: notes.join('; ') };
+      } catch (e) { return { ok: false, moved: undo.length, undo, message: (e && e.message) || String(e) }; }
+    },
     // before = readTeam() taken before the engine changed the pets. Moves the sigils of every position whose pet changed. Never throws.
     async carry(before, onUndo) {
       const undo = [], notes = [];
@@ -1888,7 +1936,17 @@ const BuildKit = (() => {
     async undo(moves) {
       const notes = [], released = [], remaining = []; let n = 0;
       const list = (moves || []).slice().reverse(), base = Prog.sub('Sigils', list.map((u) => (u.name ? 'Move ' + u.name + ' back' + (u.petName ? ' off ' + u.petName : '') + ' (' + u.slot + ')' : 'Put back ' + u.slot + ' sigil'))); let k = 0;
-      async function restoreSlot(pet, slot, target, expectedFrom) {
+      // who wears a sigil now, for the message (one read of the pets pages, only when a copy is missing)
+      let wearNow = null;
+      async function whoWears(slot, name) {
+        try {
+          if (typeof readWear !== 'function' || !name) return '';
+          wearNow = wearNow || await readWear();
+          const hit = Object.keys(wearNow.wear).find((key) => key.slice(key.indexOf('|') + 1) === slot && wearNow.wear[key] === name);
+          return hit ? (wearNow.names[hit.split('|')[0]] || ('pet #' + hit.split('|')[0])) : '';
+        } catch (_) { return ''; }
+      }
+      async function restoreSlot(pet, slot, target, expectedFrom, from, holds) {
         const info = await sigilInfo(pet, slot), current = info.current ? String(info.current.itemId) : null;
         target = target == null ? null : String(target); expectedFrom = expectedFrom == null ? null : String(expectedFrom);
         if (current === target) return { ok: true };                  // already restored
@@ -1897,7 +1955,19 @@ const BuildKit = (() => {
         if (target == null) return { ok: true };
         const fresh = await sigilInfo(pet, slot), opt = fresh.options.find((x) => String(x.itemId) === target);
         if (!opt) return { ok: true, released: true, message: `left ${slot}: the saved sigil is no longer usable on this pet` };
-        if (opt.available <= 0) return { ok: false, retry: true, message: `${slot}: the saved sigil is still equipped elsewhere` };
+        if (opt.available <= 0) {
+          // No free copy. Waiting only helps while the copy is on the pet that THIS entry takes it off first (its giveBack step runs right after its own
+          // pet's step). Any other holder is a newer arrangement (a Pet Preset that forced the sigil elsewhere, you by hand): no other entry can free it
+          // either (an older entry that holds it waits for this newer one, by the rule below), so retrying every 30 minutes would never end and taking
+          // it would undo your choice. That entry is let go instead.
+          // holds(target): an entry of the same batch that still wears it (a preset's changes are undone together)
+          let own = false;
+          if (holds) own = await holds(target);
+          else if (from != null) { const c = (await sigilInfo(from, slot)).current; own = !!c && String(c.itemId) === target; }
+          if (own) return { ok: false, retry: true, message: `${slot}: the saved sigil is still equipped elsewhere` };
+          const who = await whoWears(slot, opt.name);
+          return { ok: true, released: true, message: `left ${slot}: ${opt.name || 'the saved sigil'} is now on ${who || 'another pet'}` };
+        }
         await sigilAct(pet, slot, target); n++;
         const verify = await sigilInfo(pet, slot);
         return verify.current && String(verify.current.itemId) === target ? { ok: true } : { ok: false, retry: true, message: `${slot}: could not verify the saved sigil` };
@@ -1909,8 +1979,31 @@ const BuildKit = (() => {
       // that the unfinished newer entry still has to get back, and that entry would then fail for ever ("still equipped elsewhere"). So an older entry
       // waits (kept, in order) while a newer one that shares its pet + slot or its sigil is unfinished, until the next attempt has finished that one.
       const blocked = new Set(), spots = (u) => [u.pet + '|' + u.slot].concat(u.giveBack ? [u.giveBack.pet + '|' + u.slot] : [], [u.restore, u.took, u.giveBack && u.giveBack.item].filter((x) => x != null).map((x) => 'item|' + x));
+      const batchDone = new Set();
       for (const u of list) {
         if (base >= 0) Prog.go(base + k); k++;
+        if (u.batch) {
+          // The changes one Pet Preset apply made are undone TOGETHER: first every pet of the batch lets go of what the preset put on it (those copies are exactly what the other pets are
+          // waiting for, and with few copies a pet may need what another one holds), then every pet gets its own sigil back. Taking a sigil off is safe here: the entry that puts it back stays
+          // in the journal until it has.
+          if (batchDone.has(u.batch)) continue; batchDone.add(u.batch);
+          const members = list.filter((x) => x.batch === u.batch);
+          if (members.some((m) => spots(m).some((x) => blocked.has(x)))) { members.forEach((m) => { spots(m).forEach((x) => blocked.add(x)); remaining.unshift(m); }); continue; }
+          const bad = new Set();
+          for (const m of members) {
+            if (m.took == null) continue;
+            try { const c = (await sigilInfo(m.pet, m.slot)).current; if (c && String(c.itemId) === String(m.took)) { await sigilAct(m.pet, m.slot, null); n++; } }
+            catch (e) { bad.add(m); notes.push(`${m.slot}: ${(e && e.message) || String(e)}`); }
+          }
+          const holds = async (target) => { for (const m of members) { if (m.took == null || String(m.took) !== target) continue; const c = (await sigilInfo(m.pet, m.slot)).current; if (c && String(c.itemId) === target) return true; } return false; };
+          for (const m of members) {
+            if (bad.has(m)) continue;
+            try { const r = await restoreSlot(m.pet, m.slot, m.restore, m.took, null, holds); if (r.retry) { bad.add(m); notes.push(r.message); } if (r.released) released.push(r.message); }
+            catch (e) { bad.add(m); notes.push(`${m.slot}: ${(e && e.message) || String(e)}`); }
+          }
+          members.forEach((m) => { if (bad.has(m)) { spots(m).forEach((x) => blocked.add(x)); remaining.unshift(m); } });
+          continue;
+        }
         if (spots(u).some((x) => blocked.has(x))) { spots(u).forEach((x) => blocked.add(x)); remaining.unshift(u); continue; }   // a waiting entry is still pending: the older ones on its pets wait too
         let retry = false;
         try {
@@ -1924,7 +2017,7 @@ const BuildKit = (() => {
             if (dest.released) released.push(dest.message);
           }
           if (u.giveBack) {
-            const src = await restoreSlot(u.giveBack.pet, u.slot, u.giveBack.item, null);
+            const src = await restoreSlot(u.giveBack.pet, u.slot, u.giveBack.item, null, u.took ? u.pet : null);
             if (src.retry) { retry = true; notes.push(src.message); }
             if (src.released) released.push(src.message);
           }
@@ -2215,12 +2308,21 @@ const Presets = (() => {
         const boss = t ? await engineMob(t) : { name: bossName(low) };
         if (!boss) { failedAt[key] = Date.now(); log(`⚠️ ${label}: could not read ${esc(bossName(low))}'s stats, so what is equipped stays`, 'warn'); continue; }
         const opts = kind === BEST ? { silent: true, boss, target: boss, threshold: BEST_MIN_GAIN, mode: OPT_MODE, onStep: ex } : { silent: true, boss };
-        let teamBefore = null;
+        let teamBefore = null, wearBefore = null;
         if (kind === BEST && sig) { try { teamBefore = await withTimeout(BuildKit.sigils.team(), 30000, null); } catch (_) { teamBefore = null; } }
+        // A saved pet preset forces its own sigils onto its pets (Pet Presets: FORCE_SIGILS), off whichever pet wears them. Read who wears what first, so the change can be put back.
+        if (kind === 'pet') { try { wearBefore = await withTimeout(BuildKit.sigils.wear(), 60000, null); } catch (_) { wearBefore = null; } }
         let r;
         try { r = await withTimeout(Core.call('preset.' + kind + '.apply', String(want), opts), 120000, { ok: false, message: 'timed out' }); }
         catch (e) { r = { ok: false, message: (e && e.code === 'NO_CAP') ? 'the addon that offered it is gone' : ((e && e.message) || String(e)) }; }
         if (kind === 'crystal') await Origin.markCrystals();     // a failed preset may still have moved some crystals
+        if (kind === 'pet' && wearBefore) {                      // a failed or slow apply may still have moved some sigils too: journal what is different now, whatever r says
+          try {
+            const c = await withTimeout(BuildKit.sigils.noteChanges(wearBefore, (u) => Origin.addMoves([u])), 120000, null);
+            if (c && c.moved) log(`✨ ${c.moved} sigil change${c.moved === 1 ? '' : 's'} made by the pet preset remembered, so they go back with the rest`, 'info', 'build');
+            if (c && c.message) log(`⚠️ sigils: ${esc(c.message)}`, 'warn');
+          } catch (_) { /* the preset's own result stands; a sigil change that could not be read is not remembered */ }
+        }
         if (kind === BEST && !ex.ran) Prog.note(lab, 'Gear + pets · ' + (r && r.ok !== false ? 'already the best' : 'failed'));
         if (kind === BEST && r && r.timing) log(`⏱ ${esc(bossName(low))}: ${timingText(r.timing)}`, 'info', 'build');
         if (kind === BEST && sig && !(r && r.ok !== false && r.changed)) Prog.drop(SIG);          // no new pets, so no sigils to move: not a step that is waited for
@@ -2418,7 +2520,7 @@ const Presets = (() => {
         Prog.at('Sigils · back on their pets');
         const r = await withTimeout(BuildKit.sigils.undo(o.moves), 240000, { ok: false, message: 'timed out', remaining: o.moves });
         Origin.setMoves(r && Array.isArray(r.remaining) ? r.remaining : o.moves);
-        if (r && r.released && r.released.length) log(`📌 ${r.released.length} sigil change${r.released.length === 1 ? '' : 's'} were left as newer choices`, 'info');
+        if (r && r.released && r.released.length) log(`📌 ${r.released.length} sigil change${r.released.length === 1 ? ' was' : 's were'} left as newer choices (${esc(r.released.join('; '))})`, 'info');
         if (!r || r.ok === false) notes.push('sigils: ' + ((r && r.message) || 'could not restore all saved sigils'));
         else log(`✅ sigils back on their pets (${r.moved || 0} changes)`, 'ok');
       }
