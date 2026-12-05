@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Core (addon loader)
 // @namespace    https://example.local/
-// @version      4.1.4
+// @version      4.2.0
 // @description  Tiny bootstrap: loads Core from GitHub and keeps it up to date by itself, like the addons.
 // @match        https://demonicscans.org/*
 // @run-at       document-start
@@ -33,11 +33,11 @@
  *   - Without the grants (or if the page blocks inline scripts) this file behaves exactly like 4.0: no bridge, no runners.
  *   - In a runner tab runner-boot.js (next to core.js) runs BEFORE core.js: it signs that account in and writes its page into the tab.
  *
- * 4.1.4: forwards `fetch: false` to Tampermonkey when the page asks for it. An `anonymous` request may run through fetch, which never shows the reply's Set-Cookie to the script: a runner then gets no
- *        cookie at all and every sign-in ends in "Your security token expired". With `fetch: false` (XHR mode) the cookie is visible; runner-boot.js tests both and keeps the one that works. Still always anonymous.
- *        Update this script in Tampermonkey for it.
- * 4.1.3: a runner's cookie jar is handed to Tampermonkey as its documented `cookie` option as well as a Cookie header. In an `anonymous` request (fetch mode) a build may drop the header, and then no
- *        cookie reaches the site: the login's token (tied to the session cookie) is refused with "Your security token expired" however often the sign-in is retried. Update this script in Tampermonkey for it.
+ * 4.1.5: a runner that fails to start tells the user's own tab (Core's 'core-runners' status channel) that it failed and why, so the Accounts row says "Runner failed to start" at once and a click on the
+ *        account shows the failure page instead of "Opening... a first start can take a minute" for up to 90 s. The failure page also wraps its (long) text inside the window. Update this script in Tampermonkey for it.
+ * 4.2.0: runners are for Tampermonkey (tested: 5.5.1). The bridge sends ONE kind of request: anonymous, with the runner's jar as a Cookie header (lab 2.1.2: this keeps the runner apart from the
+ *        browser's own session). The `fetch:false` (XHR mode) switch of 4.1.4 and the duplicate `cookie` option of 4.1.3 are gone. Violentmonkey 2.50 leaks the browser's session into such a request
+ *        (a runner would end up as the user's OWN account), so under Violentmonkey the bridge is not created and a runner says so instead of "Your security token expired". Update this script in Tampermonkey.
  * 4.1.2: refuses to start in a document that is not http(s) (about:blank, srcdoc, blob:) and in a runner frame without core_profile (core.js refuses too, so an older
  * loader is covered as well).
  *
@@ -48,7 +48,7 @@
   'use strict';
 
   // Everything below up to "end of page side" runs in the PAGE (see the note above), or right here when there is no bridge.
-  function pageSide(root, bridgeToken) {
+  function pageSide(root, bridgeToken, manager) {
   // Not in a document that is not a real page (about:blank, srcdoc, blob:), and not in a runner frame (id core-runner-<pid>) that was not asked to be a runner (no
   // core_profile in its address): there it would run as the user's OWN account inside a frame meant for another, and the real runner start would never happen.
   try {
@@ -146,13 +146,27 @@
   // ---- runner tabs: runner-boot.js runs first (cached copy at once, refreshed in the background; the very first runner waits for the network once) ----
   const REALM = new URLSearchParams(root.location.search).get('core_profile') || '';
   const REALM_URL = CORE_URL.replace(/core\.js$/, 'runner-boot.js'), K_REALM = 'coreboot:realm';
+  // A runner that failed to start has no Core, so it cannot report like one. It tells the other tabs on Core's own status channel ('core-runners', same message shape as
+  // Core.runners.publish) that it FAILED and why: the Accounts row then says so at once, and a click on the account shows this page instead of waiting for a runner that will never report.
+  function announceRealmFailure(msg) {
+    try {
+      const tab = 'failed-' + Math.random().toString(36).slice(2), key = 'core:runners:status:' + tab, bc = root.BroadcastChannel ? new root.BroadcastChannel('core-runners') : null;
+      const m = { type: 'status', tab, pid: String(REALM), realm: true, frame: !!root.frameElement, at: 0, data: { core: { ready: false }, failed: String(msg).slice(0, 400) } };
+      const send = () => { m.at = Date.now(); try { if (bc) bc.postMessage(m); } catch (_) { /* */ } try { root.localStorage.setItem(key, JSON.stringify(m)); } catch (_) { /* */ } };
+      send(); setInterval(send, 10000);                                        // the other side forgets a status after 30 s
+      root.addEventListener('pagehide', () => { try { if (bc) bc.postMessage({ type: 'bye', tab }); root.localStorage.removeItem(key); } catch (_) { /* */ } });
+    } catch (_) { /* */ }
+  }
   function showRealmError(msg) {
     warn('runner for ' + REALM + ' did not start:', msg);
-    const put = () => { try { document.documentElement.innerHTML = '<head><meta charset="utf-8"><title>Runner failed</title></head><body style="font:15px system-ui;background:#0e1118;color:#e0e4ff;padding:32px"><h2>Runner for player ' + String(REALM).replace(/[^\w-]/g, '') + ' did not start</h2><p></p><p style="opacity:.7">Nothing was changed in your own session. Fix the cause and reload this tab.</p></body>'; document.querySelector('p').textContent = String(msg); } catch (_) { /* */ } };
+    const put = () => { try { document.documentElement.innerHTML = '<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Runner failed</title></head><body style="font:15px/1.5 system-ui,sans-serif;background:#0e1118;color:#e0e4ff;padding:32px;margin:0;box-sizing:border-box"><h2 style="margin:0 0 12px">Runner for player ' + String(REALM).replace(/[^\w-]/g, '') + ' did not start</h2><p id="core-runner-why" style="max-width:760px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;margin:0 0 12px"></p><p style="opacity:.7;max-width:760px;margin:0">Nothing was changed in your own session. Fix the cause and reload this tab.</p></body>'; document.getElementById('core-runner-why').textContent = String(msg); } catch (_) { /* */ } };
     if (document.documentElement) put(); else document.addEventListener('DOMContentLoaded', put);
+    announceRealmFailure(msg);
   }
   async function bootRealm() {
-    if (typeof root.__coreGM !== 'function') throw new Error('the request bridge is missing. This needs the 4.1 loader with Tampermonkey grants allowed (GM_xmlhttpRequest, @connect demonicscans.org), and a page that allows an inline script.');
+    if (typeof root.__coreGM !== 'function') throw new Error(manager === 'violentmonkey'
+      ? 'Violentmonkey cannot keep a runner apart from your browser\'s own session (tested with 2.50: a runner would end up signed in as YOUR account, not the one it is for). Use Tampermonkey for runners and turn Violentmonkey off for this site.'
+      : 'the request bridge is missing. This needs the 4.2 loader with Tampermonkey grants allowed (GM_xmlhttpRequest, @connect demonicscans.org), and a page that allows an inline script.');
     const rec = ls.get(K_REALM);
     let code = rec && rec.code;
     const refresh = fetchText(REALM_URL).then((t) => { if (!parses(t)) throw new Error('runner-boot.js does not parse'); if (!rec || rec.code !== t) ls.set(K_REALM, { code: t, ts: Date.now() }); return t; });
@@ -205,7 +219,7 @@
     }, 4000);
   }
 
-  root.__coreBoot = { version: '4.1.4', url: CORE_URL, check, pending, readyVersion };
+  root.__coreBoot = { version: '4.2.0', url: CORE_URL, check, pending, readyVersion };
 
   function startCore() {
   const saved = ls.get(K);
@@ -246,10 +260,14 @@
   } catch (_) { /* */ }
   if (!gmx || !sandbox.BroadcastChannel) { pageSide(sandbox, null); return; }   // @grant none behaviour: exactly 4.0
 
-  const token = Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2);
-  const ch = new sandbox.BroadcastChannel('core-gm:' + token);
+  // Violentmonkey 2.50 does not keep an anonymous request apart from the browser's own cookies (lab 2.1.2), so no bridge is made there: Core runs in the page as usual, and a runner says why it cannot start.
+  let handler = ''; try { handler = String((typeof GM_info !== 'undefined' && GM_info && GM_info.scriptHandler) || ''); } catch (_) { /* */ }
+  const viaVM = /violentmonkey/i.test(handler);
+  if (viaVM) console.warn('[Core boot] Violentmonkey cannot keep runners apart from your own session; extra accounts need Tampermonkey. Core runs without the runner bridge.');
+  const token = viaVM ? null : Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2);
+  const ch = viaVM ? null : new sandbox.BroadcastChannel('core-gm:' + token);
   const METHODS = /^(GET|POST|HEAD|PUT|PATCH|DELETE)$/;
-  ch.onmessage = (e) => {
+  if (ch) ch.onmessage = (e) => {
     const m = e.data; if (!m || m.t !== 'req' || !m.d) return;
     const reply = (ok, r, err) => { try { ch.postMessage({ t: 'res', id: m.id, ok, r, err }); } catch (_) { /* */ } };
     let u, d = m.d;
@@ -257,16 +275,12 @@
     if (u.origin !== sandbox.location.origin) { reply(false, null, 'the bridge only talks to ' + sandbox.location.origin); return; }
     const method = String(d.method || 'GET').toUpperCase();
     if (!METHODS.test(method)) { reply(false, null, 'method not allowed'); return; }
-    // The runner's cookie jar travels as a Cookie header. In a request that is `anonymous` (no browser cookies) Tampermonkey runs in fetch mode, where a Cookie header
-    // is a forbidden one, so a build that drops it sends NO cookie at all: every request opens a new session and the login's token can never match ("Your security
-    // token expired", however often it is retried). The documented way to hand Tampermonkey a cookie is the `cookie` option ("patched into the sent cookie set"): it is
-    // sent as well. The same pairs twice are harmless; a build that ignores the option (Violentmonkey) still gets the header.
-    const hd = d.headers || {}, ck = Object.keys(hd).find((k) => k.toLowerCase() === 'cookie');
+    // The runner's cookie jar travels as a Cookie header in an `anonymous` request (Tampermonkey 5.5.1, lab 2.1.2: the site kept a session under an id the script chose, and the
+    // browser's own session did not leak in). Nothing else is passed along: no `cookie` option, no request-mode switch.
     try {
       gmx({
-        method, url: u.href, headers: hd, cookie: ck && hd[ck] ? String(hd[ck]) : undefined,
+        method, url: u.href, headers: d.headers || {},
         data: d.body instanceof ArrayBuffer ? new Blob([d.body]) : d.body,
-        fetch: d.fetch === false ? false : undefined,       // XHR mode, only when the page asks (see 4.1.4)
         anonymous: true,                                    // never the browser's own cookies: the page supplies the jar's Cookie header itself
         redirect: d.redirect === 'follow' ? 'follow' : 'manual',
         responseType: 'arraybuffer', timeout: 55000,
@@ -279,11 +293,11 @@
   const page = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : sandbox;
   const inject = () => {
     const s = document.createElement('script');
-    s.textContent = '(' + pageSide.toString() + ')(window, ' + JSON.stringify(token) + ');';
+    s.textContent = '(' + pageSide.toString() + ')(window, ' + JSON.stringify(token) + ', ' + JSON.stringify(viaVM ? 'violentmonkey' : '') + ');';
     (document.head || document.documentElement).appendChild(s);
     s.remove();
     // Did the injected copy run? Ask the DOM (it left its token on <html>): `page.__coreBoot` is invisible from an isolated sandbox even when it ran.
-    const ran = !!page.__coreBoot || (document.documentElement && document.documentElement.getAttribute('data-core-loader') === token);
+    const ran = !!page.__coreBoot || (document.documentElement && document.documentElement.getAttribute('data-core-loader') === (token || 'direct'));
     if (!ran) { console.warn('[Core boot] the page did not run the injected loader (inline scripts blocked?); running without the request bridge'); pageSide(page, null); }
   };
   if (document.documentElement) inject();
